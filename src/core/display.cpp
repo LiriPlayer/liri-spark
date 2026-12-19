@@ -156,6 +156,11 @@ static int fit(const String &s,int from,int room,bool words) {
     return end;
 }
 }
+int ultraTextWidth(const String &s) {
+    int width=0;
+    for(int i=0;i<int(s.length());) width+=MenuType::next(s,i).advance;
+    return width;
+}
 void ultraText(const String &s,int cx,int cy,int room,uint16_t ink,uint16_t bg) {
     using namespace MenuType;
     int width=0;
@@ -2219,7 +2224,7 @@ void drawStatusBar(bool showBattery) {
     if (clock_set) {
         updateTimeStr(ultraLocal(_rtc.getTimeStruct()));
         tft.print(String(timeStr).substring(0, 5));
-    } else tft.print("BRUCE");
+    } else tft.print("LIRI SPARK");
     if (showBattery) {
         const int bat = getBattery();
         if (bat > 0) {

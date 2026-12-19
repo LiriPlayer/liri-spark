@@ -207,7 +207,14 @@ void updateTimeStr(struct tm timeInfo) {
 void showDeviceInfo() {
     ScrollableTextArea area = ScrollableTextArea("DEVICE INFO");
 
+#ifdef ULTRA_ROUNDED_UI
+    area.addLine("Liri Spark Watch");
+    area.addLine("github.com/LiriPlayer/liri-spark");
+    area.addLine("Based on Bruce " + String(BRUCE_VERSION));
+    area.addLine("Thanks to the Bruce team!");
+#else
     area.addLine("Bruce Version: " + String(BRUCE_VERSION));
+#endif
     area.addLine("EEPROM size: " + String(EEPROMSIZE));
     area.addLine("");
     area.addLine("[MEMORY]");

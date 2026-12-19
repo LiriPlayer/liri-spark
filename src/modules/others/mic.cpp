@@ -283,7 +283,11 @@ void mic_test_one_task() {
             }
         }
 
+        // frameBuffer holds native uint16_t RGB565 values (rgb565() above).
+        const bool swapBytes = tft.getSwapBytes();
+        tft.setSwapBytes(true);
         tft.pushImage(displayX, displayY, displayWidth, displayHeight, frameBuffer);
+        tft.setSwapBytes(swapBytes);
         wakeUpScreen();
         if (check(SelPress) || check(EscPress)) break;
         vTaskDelay(pdMS_TO_TICKS(1));

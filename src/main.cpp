@@ -302,7 +302,97 @@ void begin_tft() {
  **  Function: boot_screen
  **  Draw boot screen
  *********************************************************************/
+#if __has_include(<ultra_ui.h>)
+#include "core/liri_logo.h"
+extern void ultraText(const String &, int, int, int, uint16_t, uint16_t);
+extern int ultraTextWidth(const String &);
+#if defined(USE_CANVAS)
+// Colour self-test for images: finds the framebuffer slot of a screen pixel
+// with a marker (the canvas is stored rotated), so the boot log shows whether
+// pushImage/JPEG pixels arrive with the right byte order.
+static uint16_t *liriFb() {
+    auto *cv = static_cast<Arduino_Canvas *>(tft.native());
+    return cv ? cv->getFramebuffer() : nullptr;
+}
+static int liriFbIndex(int x, int y) {
+    uint16_t *fb = liriFb();
+    if (!fb) return -1;
+    const uint16_t marker = 0x1234;
+    tft.drawPixel(x, y, marker);
+    int hit = -1;
+    for (int i = 0, n = tftWidth * tftHeight; i < n; ++i) {
+        if (fb[i] != marker) continue;
+        if (hit >= 0) { hit = -1; break; }
+        hit = i;
+    }
+    tft.drawPixel(x, y, TFT_BLACK);
+    return hit;
+}
+static bool liriNear(uint16_t a, uint16_t b) {
+    return abs((a >> 11) - (b >> 11)) <= 2 && abs(((a >> 5) & 63) - ((b >> 5) & 63)) <= 4 &&
+           abs((a & 31) - (b & 31)) <= 2;
+}
+#endif
+// Liri Spark start screen: Lirifee, small L next to the name, credit to Bruce.
+static void liri_boot_screen() {
+    tft.fillScreen(TFT_BLACK);
+    const int y = tftHeight / 2 - (LIRI_FEE_H + 90) / 2 - 20;
+    const int feeX = (tftWidth - LIRI_FEE_W) / 2;
+#if defined(USE_CANVAS)
+    // Reference pixels of liri_fee_jpg, decoded on the PC (x, y, RGB565).
+    static const uint16_t ref[][3] = {{58, 154, 0x79E5}, {84, 60, 0xE448}, {50, 102, 0x7963}, {142, 84, 0xFDAE}};
+    int refIdx[4];
+    for (int i = 0; i < 4; ++i) refIdx[i] = liriFbIndex(feeX + ref[i][0], y + ref[i][1]);
+    const int t = liriFbIndex(5, 5);
+    String res = "?";
+    if (t >= 0) {
+        const bool swap0 = tft.getSwapBytes();
+        static const uint16_t nativeRed = 0xF800, panelRed = 0x00F8; // panel order = big-endian bytes
+        tft.setSwapBytes(true);
+        tft.pushImage(5, 5, 1, 1, &nativeRed);
+        const uint16_t a = liriFb()[t];
+        tft.setSwapBytes(false);
+        tft.pushImage(5, 5, 1, 1, &panelRed);
+        const uint16_t b = liriFb()[t];
+        tft.setSwapBytes(swap0);
+        tft.drawPixel(5, 5, TFT_BLACK);
+        res = String(a == 0xF800 ? "native ok" : "native FAIL") + (b == 0xF800 ? ", panel ok" : ", panel FAIL");
+    }
+#endif
+    // Fairy stored as JPEG (~9 KB instead of 72 KB raw RGB565).
+    if (!showJpeg(liri_fee_jpg, sizeof(liri_fee_jpg), feeX, y, false)) Serial.println("[Liri] fee jpg failed");
+#if defined(USE_CANVAS)
+    int ok = 0;
+    String vals;
+    for (int i = 0; i < 4; ++i) {
+        const uint16_t got = refIdx[i] >= 0 ? liriFb()[refIdx[i]] : 0;
+        if (refIdx[i] >= 0 && liriNear(got, ref[i][2])) ++ok;
+        vals += " " + String(got, HEX) + "/" + String(ref[i][2], HEX);
+    }
+    Serial.printf("[Liri] colour test: %s, jpeg %d/4 ok (got/want%s)\n", res.c_str(), ok, vals.c_str());
+#endif
+    const bool swap = tft.getSwapBytes();
+    tft.setSwapBytes(true); // liri_l is a C array of native RGB565 values
+    const String name = "Liri Spark";
+    const int nameW = ultraTextWidth(name);
+    const int rowW = LIRI_L_W + 10 + nameW;
+    const int rowY = y + LIRI_FEE_H + 10;
+    tft.pushImage((tftWidth - rowW) / 2, rowY, LIRI_L_W, LIRI_L_H, liri_l);
+    tft.setSwapBytes(swap);
+    const int nameCx = (tftWidth - rowW) / 2 + LIRI_L_W + 10 + nameW / 2;
+    ultraText(name, nameCx, rowY + LIRI_L_H / 2, tftWidth - 40, TFT_WHITE, TFT_BLACK);
+    ultraText("Watch", tftWidth / 2, rowY + LIRI_L_H + 18, tftWidth - 40, 0xfcaa, TFT_BLACK);
+    ultraText(
+        "based on Bruce " + String(BRUCE_VERSION), tftWidth / 2, tftHeight - 70, tftWidth - 40, 0x8410, TFT_BLACK
+    );
+    Serial.println("[Liri] boot screen");
+}
+#endif
 void boot_screen() {
+#if __has_include(<ultra_ui.h>)
+    liri_boot_screen();
+    return;
+#endif
     tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
     tft.setTextSize(FM);
     tft.drawPixel(0, 0, bruceConfig.bgColor);
@@ -332,6 +422,13 @@ void boot_screen_anim() {
     if (boot_img == 0 && LittleFS.exists("/boot.jpg")) boot_img = 2;
     else if (boot_img == 0 && LittleFS.exists("/boot.gif")) boot_img = 4;
     if (bruceConfig.theme.boot_img) boot_img = 5; // override others
+#if __has_include(<ultra_ui.h>)
+    // Without a custom image the Liri screen stays; Bruce's animation would overwrite it.
+    const bool liri = boot_img == 0;
+    if (liri) drawn = true;
+#else
+    const bool liri = false;
+#endif
 
     tft.drawPixel(0, 0, 0);       // Forces back communication with TFT, to avoid ghosting
                                   // Start image loop
@@ -368,6 +465,7 @@ void boot_screen_anim() {
             drawn = true;
         }
 #if !defined(LITE_VERSION)
+        if (!liri) {
         if (!boot_img && (millis() - i > 2200) && (millis() - i) < 2700)
             tft.drawRect(2 * tftWidth / 3, tftHeight / 2, 2, 2, bruceConfig.priColor);
         if (!boot_img && (millis() - i > 2700) && (millis() - i) < 2900)
@@ -393,6 +491,7 @@ void boot_screen_anim() {
                 bruceConfig.bgColor,
                 bruceConfig.priColor
             );
+        }
 #endif
         if (check(AnyKeyPress)) // If any key or M5 key is pressed, it'll jump the boot screen
         {
