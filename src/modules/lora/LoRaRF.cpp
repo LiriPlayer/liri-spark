@@ -59,6 +59,11 @@ LoRaRadioVariant loraRadioVariant = LoRaRadioVariant::SX1276;
 
 bool __attribute__((weak)) prepareBoardLoRaRadio() { return true; }
 
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_tx.h"
+static float ultraChatBand = 0;
+#endif
+
 int getLoraIrqPin() {
 #ifdef LORA_IRQ
     return LORA_IRQ;
@@ -115,6 +120,13 @@ SPIClass *selectLoraSPIBus() {
 
 bool startLoraRadio(float bandMHz) {
     intlora = false;
+#if __has_include(<ultra_ui.h>)
+    ultraChatBand = 0;
+    if (loraRadioVariant != LoRaRadioVariant::SX1262 || !(bandMHz >= 868.1f && bandMHz <= 868.5f)) {
+        displayError("868,1 - 868,5 MHz", true);
+        return false;
+    }
+#endif
     loraPacketReceived = false;
     loraInterruptEnabled = true;
     const int irqPin = getLoraIrqPin();
@@ -156,7 +168,12 @@ bool startLoraRadio(float bandMHz) {
         if (state == RADIOLIB_ERR_NONE) state = lora1276->startReceive();
     } else {
         lora1262 = new SX1262(loraModule);
+#if __has_include(<ultra_ui.h>)
+        state = lora1262->begin(bandMHz, SignalBandwidth / 1000.0, spreadingFactor,
+                                codingRateDenominator, 0x12, UltraTx::powerDbm, preambleLength);
+#else
         state = lora1262->begin(bandMHz);
+#endif
         if (state == RADIOLIB_ERR_NONE) { lora1262->setDio1Action(onLoraPacket); }
         if (state == RADIOLIB_ERR_NONE) state = lora1262->setSpreadingFactor(spreadingFactor);
         if (state == RADIOLIB_ERR_NONE) state = lora1262->setBandwidth(SignalBandwidth / 1000.0);
@@ -171,6 +188,11 @@ bool startLoraRadio(float bandMHz) {
         clearLoraRadio();
         return false;
     }
+#if __has_include(<ultra_ui.h>)
+    ultraChatBand = bandMHz;
+    Serial.printf("[SubGHz] chat %.3f MHz internal %d dBm 23B=%lu us\n",
+                  bandMHz,int(UltraTx::powerDbm),(unsigned long)lora1262->getTimeOnAir(23));
+#endif
     intlora = true;
     Serial.println("LoRa Started");
     return true;
@@ -178,6 +200,24 @@ bool startLoraRadio(float bandMHz) {
 
 bool sendLoraMessage(String &payload) {
     if (!intlora) return false;
+#if __has_include(<ultra_ui.h>)
+    if (loraRadioVariant!=LoRaRadioVariant::SX1262 || !lora1262 ||
+        !(ultraChatBand>=868.1f && ultraChatBand<=868.5f)) return false;
+    const size_t n=payload.length();
+    if (!n || n>255) { displayError("Max. 255 Bytes",true); return false; }
+    loraInterruptEnabled=false;
+    const char *error=UltraTx::attempt(*lora1262,(uint8_t*)payload.c_str(),n,UltraTx::chatUs(n),
+                                      [](){return ultraStopping() || ultraOverlayBusy() || returnToMenu;});
+    loraPacketReceived=false;
+    const int rx=lora1262->startReceive();
+    loraInterruptEnabled=true;
+    if (rx) intlora=false;
+    if (error || rx) {
+        displayError(error ? error : "Gesendet, RX Fehler",true);
+        return !error;
+    }
+    return true;
+#else
     loraInterruptEnabled = false;
     int state = RADIOLIB_ERR_NONE;
     if (loraRadioVariant == LoRaRadioVariant::SX1276 && lora1276) {
@@ -197,6 +237,7 @@ bool sendLoraMessage(String &payload) {
         return false;
     }
     return true;
+#endif
 }
 
 void reciveMessage() {
@@ -283,6 +324,12 @@ void sendmsg() {
     }
     msg = keyboard(msg, 256, "Message:");
     if (msg == "\x1B") return;
+#if __has_include(<ultra_ui.h>)
+    if (!msg.length() || ultraStopping() || ultraOverlayBusy()) return;
+    String payload = String(displayName) + ": " + msg;
+    if (!sendLoraMessage(payload)) { update=true; return; }
+    msg=payload;
+#else
     msg = String(displayName) + ": " + msg;
     if (msg == "") return;
     Serial.println(msg);
@@ -290,6 +337,7 @@ void sendmsg() {
         update = true;
         return;
     }
+#endif
     tft.fillScreen(TFT_BLACK);
     update = true;
     File file = LittleFS.open("/chats.txt", "a");
@@ -430,8 +478,16 @@ void lorachat() {
     displayName = doc["LoRa_Name"].as<String>();
     double BAND = doc["LoRa_Frequency"].as<String>().toDouble();
     file.close();
+#if __has_include(<ultra_ui.h>)
+    loraRadioVariant = LoRaRadioVariant::SX1262;
+#else
     selectRadioVariant(doc);
+#endif
     float bandMHz = (BAND > 1000) ? BAND / 1000000.0f : BAND;
+#if __has_include(<ultra_ui.h>)
+    // Legacy Ultra default straddles the band edge. Keep user storage intact.
+    if (bandMHz == 868.0f) bandMHz = UltraTx::centerMHz;
+#endif
     if (bandMHz <= 0) {
         displayError("Invalid LoRa frequency", true);
         return;
@@ -456,6 +512,14 @@ void lorachat() {
     tft.setTextDatum(TL_DATUM);
     loadMessages();
     mainloop();
+#if __has_include(<ultra_ui.h>)
+    intlora=false;
+    ultraChatBand=0;
+    lora1262->clearDio1Action();
+    lora1262->standby();
+    lora1262->sleep(false);
+    clearLoraRadio();
+#endif
 }
 
 // settings
@@ -483,7 +547,12 @@ void chfreq() {
     file.close();
 
     double dfreq = doc["LoRa_Frequency"].as<String>().toDouble();
+#if __has_include(<ultra_ui.h>)
+    if (dfreq>1000) dfreq/=1000000;
+    if (dfreq==868.0) dfreq=868.3;
+#else
     dfreq = dfreq / 1000000;
+#endif
     snprintf(buf, sizeof(buf), "%.3f", dfreq);
     String freq = num_keyboard(buf, 12, "in Mhz");
     dfreq = freq.toDouble();
@@ -494,6 +563,9 @@ void chfreq() {
         displayError("Invalid value, Exceeds 1Ghz");
         return;
     }
+#if __has_include(<ultra_ui.h>)
+    if (!(dfreq>=868.1 && dfreq<=868.5)) { displayError("868,1 - 868,5 MHz",true); return; }
+#endif
     dfreq = dfreq * 1000000;
     snprintf(buf, sizeof(buf), "%.2f", dfreq);
     doc["LoRa_Frequency"] = buf;

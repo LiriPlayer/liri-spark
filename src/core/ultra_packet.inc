@@ -14,7 +14,7 @@ static void paint(unsigned seconds,const char *reason,int peak,bool usb){
     ultraText("LoRa   SF9   125 kHz",cx,mid-24,w-90,muted,slate);
     tft.drawFastHLine(58,mid,w-116,grid);
     ultraText(signal,cx,mid+23,w-90,white,slate);
-    ultraText(reason?reason:"Nur Testpakete",cx,mid+60,w-90,reason?orange:mint,slate);
+    ultraText(reason?reason:"Warte auf TW14",cx,mid+60,w-90,reason?orange:mint,slate);
     tft.fillRoundRect(34,h-121,w-68,8,4,grid);
     tft.fillRoundRect(34,h-121,(w-68)*seconds/30,8,4,mint);
     tft.fillRoundRect(34,h-85,w-68,68,24,sea);
@@ -80,8 +80,8 @@ struct Reception {
                 if(irq & (RADIOLIB_SX126X_IRQ_CRC_ERR|RADIOLIB_SX126X_IRQ_HEADER_ERR)) reason="Funk CRC falsch";
                 else if(mod.SPIreadStream(RADIOLIB_SX126X_CMD_GET_RX_BUFFER_STATUS,info,2)!=RADIOLIB_ERR_NONE ||
                         radio.getLoRaRxHeaderInfo(&cr,&hasCRC)!=RADIOLIB_ERR_NONE) return "SPI Lesefehler";
-                else if(info[0]!=bytes) reason="Paketlaenge falsch";
-                else if(!hasCRC || cr!=3) reason="Falsches Profil"; // SX1262 header CR 3 = 4/7
+                else if(info[0]!=bytes) reason=hasCRC?"LoRa / kein TW14":"Ohne Funk-CRC";
+                else if(!hasCRC || cr!=3) reason=hasCRC?"LoRa / anderes Profil":"Ohne Funk-CRC"; // SX1262 header CR 3 = 4/7
                 else {
                     const int rc=radio.readData(data,bytes);
                     if(rc==RADIOLIB_ERR_CRC_MISMATCH) reason="Funk CRC falsch";

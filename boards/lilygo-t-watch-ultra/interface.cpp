@@ -196,8 +196,19 @@ void _setup_gpio() {
         PPM.disableCPUSLDO();
         PPM.disableDLDO2();
         // Keep hardware shutdown independent of menu navigation.
+        // Holding POWER for 6 s turns the watch off in hardware (REG 22h bit1 on,
+        // bit0 off = power off instead of restart), even if the firmware hangs.
+        const int pwroffBefore = PPM.readRegister(XPOWERS_AXP2101_PWROFF_EN);
         PPM.setPowerKeyPressOnTime(XPOWERS_POWERON_128MS);
         PPM.setPowerKeyPressOffTime(XPOWERS_POWEROFF_6S);
+        PPM.enableLongPressShutdown();
+        PPM.setLongPressPowerOFF();
+        Serial.printf(
+            "[Liri] pmu key: 22h %02X->%02X 27h %02X\n",
+            pwroffBefore & 0xFF,
+            PPM.readRegister(XPOWERS_AXP2101_PWROFF_EN) & 0xFF,
+            PPM.readRegister(XPOWERS_AXP2101_IRQ_OFF_ON_LEVEL_CTRL) & 0xFF
+        );
         // No battery temperature sensing on this board
         PPM.disableTSPinMeasure();
         PPM.enableBattDetection();
@@ -532,8 +543,8 @@ void InputHandler(void) {
     BruceTouchPoint p{};
     const bool down = ultraTouchRead(p);
     contact.update(down, p, millis());
-    extern void ultraSubContact(bool down, int x, int y, bool usable);
-    ultraSubContact(down,p.x,p.y,!contact.cancelled && !contact.direction);
+    extern void ultraSubContact(bool down, int x, int y, bool usable, bool awake);
+    ultraSubContact(down,p.x,p.y,!contact.cancelled && !contact.direction,!contact.cancelled);
 
 }
 

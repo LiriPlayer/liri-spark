@@ -6,30 +6,46 @@ static const char *kindName(uint8_t k){
     case FskFrame:return "FSK";
     case LoRaFrame:return "LoRa";
     case TestFrame:return "TW14";
-    case InvalidFrame:return "Offen";
-    default:return "Unbek.";
+    case InvalidFrame:return "Fehler";
+    default:return "Unklar";
     }
 }
 struct Block {
-    uint8_t magic[4]={'T','W','R',1};
+    uint8_t magic[4]={'T','W','R',2};
     uint32_t index=0;
     uint8_t channel=0,usb=0,pre=0,count=0,final=0,second=0;
     uint8_t raw[columns]={},kind[columns]={};
     uint8_t hour=255,minute=255;
+    // TWR2 adds four bytes immediately before the CRC. Avoid padding at offset 258.
+    uint8_t frequency[4]={};
     uint16_t checksum=0;
+    int khz() const {
+        if(magic[3]==1)return channel<3 ? 868100+200*channel : 0;
+        uint32_t hz;
+        memcpy(&hz,frequency,4);
+        return hz%1000 ? 0 : int(hz/1000);
+    }
+    size_t stride() const {return magic[3]==1?260:264;}
     bool valid(uint32_t expected) const {
-        if(memcmp(magic,"TWR\1",4) || index!=expected || channel>=3 || usb>1 || pre>=columns ||
+        if(memcmp(magic,"TWR",3) || (magic[3]!=1 && magic[3]!=2) || index!=expected ||
+           (magic[3]==2 && channel!=255) || !inBand(khz()) || usb>1 || pre>=columns ||
            !count || count>columns || final>1 || (!final && count!=columns) || second>=60 ||
            ((hour!=255 || minute!=255) && (hour>23 || minute>59)) ||
-           checksum!=UltraPacket::crc16(reinterpret_cast<const uint8_t*>(this),sizeof(*this)-2)) return false;
+           checksum!=UltraPacket::crc16(reinterpret_cast<const uint8_t*>(this),stride()-2)) return false;
         for(int i=0;i<count;i++) if((kind[i]&127)>FskFrame || (!raw[i] && kind[i])) return false;
         return true;
     }
 };
-static_assert(sizeof(Block)==260 && offsetof(Block,checksum)==258,"TWR1 disk layout");
+static_assert(sizeof(Block)==264 && offsetof(Block,frequency)==258 && offsetof(Block,checksum)==262,"TWR layout");
 static bool readBlock(File &f,uint32_t page,Block &b){
-    return page<f.size()/sizeof(Block) && f.seek(page*sizeof(Block)) &&
-           f.read(reinterpret_cast<uint8_t*>(&b),sizeof(b))==sizeof(b) && b.valid(page);
+    uint8_t magic[4];
+    if(!f.seek(0) || f.read(magic,4)!=4 || memcmp(magic,"TWR",3) ||
+       (magic[3]!=1 && magic[3]!=2))return false;
+    const size_t n=magic[3]==1?260:264;
+    if(page>=f.size()/n || !f.seek(page*n) || f.read(reinterpret_cast<uint8_t*>(&b),n)!=n ||
+       b.magic[3]!=magic[3])return false;
+    if(n==260)memcpy(&b.checksum,b.frequency,2);
+    return b.valid(page);
 }
 static bool makeFolder(const char *s){return SD.exists(s) || SD.mkdir(s);}
 static bool lowBattery(){int percent=getBattery();return percent>0 && percent<=5;}
@@ -58,6 +74,7 @@ struct Recorder {
         return true;
     }
     const char *begin(const Trace &trace,int selected,bool usb,uint32_t now){
+        if(!inBand(selected))return "Kanalfehler";
         if(!trace.at(0))return "Noch kein Pegel";
         if(!sdcardMounted)return "SD fehlt";
         if(lowBattery())return "Akku schwach";
@@ -69,8 +86,8 @@ struct Recorder {
         char folder[40]="/SubGHz/Live/OhneZeit",base[20];
         if(clock)strftime(folder,sizeof(folder),"/SubGHz/Live/%Y-%m-%d",&date);
         if(!makeFolder("/SubGHz") || !makeFolder("/SubGHz/Live") || !makeFolder(folder))return "SD Ordner fehlt";
-        if(clock)snprintf(base,sizeof(base),"868.%d_%02d%02d",1+2*selected,date.tm_hour,date.tm_min);
-        else snprintf(base,sizeof(base),"868.%d_N",1+2*selected);
+        if(clock)snprintf(base,sizeof(base),"%s_%02d%02d",MHz(selected,'.').text,date.tm_hour,date.tm_min);
+        else snprintf(base,sizeof(base),"%s_N",MHz(selected,'.').text);
         bool found=false;
         for(unsigned i=1;i<=999 && !ultraStopping();++i){
             if(clock && i==1)snprintf(path,sizeof(path),"%s/%s.rssi",folder,base);
@@ -82,14 +99,14 @@ struct Recorder {
         if(!file || file.size())return "SD Fehler";
         file.close();
         block=Block{};
-        block.channel=selected;block.usb=usb;
+        const uint32_t hz=selected*1000U;
+        memcpy(block.frequency,&hz,4);
+        block.channel=255;block.usb=usb;
         block.second=clock?date.tm_sec:0;
         if(clock){block.hour=date.tm_hour;block.minute=date.tm_min;}
-        block.pre=trace.bucket>=columns-1?columns-1:trace.bucket;
-        for(int age=block.pre;age>=0;--age){
-            block.raw[block.count]=trace.at(age);
-            block.kind[block.count++]=trace.kindAt(age);
-        }
+        // The caller starts a new trace at the tap. Never import earlier buckets.
+        block.pre=0;
+        block.raw[0]=trace.at(0);block.kind[0]=trace.kindAt(0);block.count=1;
         last=trace.bucket;started=now;active=true;
         Serial.printf("[LiveSD] start %s pre=%u\n",path,unsigned(block.pre));
         return nullptr;

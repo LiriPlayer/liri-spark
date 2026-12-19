@@ -4,6 +4,10 @@
 #include "ultra_meter.inc"
 #include "ultra_packet.inc"
 #include "ultra_send.inc"
+#include "ultra_ook_view.h"   // liri10: read-only .ook viewer (pure checks)
+namespace UltraMeter {
+#include "ultra_ook_view.inc"
+}
 namespace UltraSub {
 static void pulse(int x, int y, uint16_t c) {
     const int8_t points[][2]={{-20,3},{-14,3},{-14,-8},{-6,-8},{-6,12},
@@ -19,6 +23,7 @@ struct Document {
     Summary meta;
     String name;
     bool packet=false,unsaved=false;
+    bool viewOnly=false;   // liri10: a .ook was viewed last, nothing loaded may be sent from here
     int dbm=0;
     ~Document(){ free(data); }
     void receive(){
@@ -27,23 +32,50 @@ struct Document {
         bool ok=UltraMeter::withRadio([&](Module &mod,SX1262 &radio){
             return rx.listen(mod,radio);
         });
-        if(!ok || !rx.valid) return;
+        if(ok && rx.valid) accept(rx.data,rx.dbm);
+    }
+    void meter(){
+        UltraMeter::Received rx;
+        UltraMeter::openMeter(unsaved?nullptr:&rx);
+        if(rx.valid && !returnToMenu && !ultraStopping())accept(rx.data,rx.dbm);
+    }
+    void accept(const uint8_t *payload,int strength){
+        if(unsaved || UltraPacket::validate(payload,UltraPacket::bytes))return;
         auto *buf=(uint8_t*)heap_caps_malloc(UltraPacket::bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
         if(!buf){displayError("RAM fehlt",true);return;}
-        memcpy(buf,rx.data,UltraPacket::bytes);
+        memcpy(buf,payload,UltraPacket::bytes);
         free(data);
-        data=buf; size=UltraPacket::bytes; packet=true; unsaved=true;
-        dbm=rx.dbm; name="Empfangen";
+        data=buf; size=UltraPacket::bytes; packet=true; unsaved=true; viewOnly=false;
+        dbm=strength; name="Empfangen";
         if(ultraOverlayBusy()) ultraOverlayOpen();
         details();
     }
+    // Back from a recording or the file info returns to the same folder with
+    // the file preselected; Back there leaves to the Sub-GHz menu.
     void open() {
         if(unsaved){displayInfo("Erst speichern",true);return;}
         if (!setupSdCard()) { displayError("SD fehlt",true); return; }
-        String path=loopSD(SD,true,"SUB|TWP|RSSI");
-        if (!path.length() || returnToMenu || ultraStopping()) return;
+        String folder="/";
+        for(bool again=false;;again=true){
+            if(again) loopSdBackExits=true;
+            String path=loopSD(SD,true,"SUB|TWP|RSSI|OOK",folder);
+            if (!path.length() || returnToMenu || ultraStopping()) return;
+            const int slash=path.lastIndexOf('/');
+            folder=slash>0?path.substring(0,slash):String("/");
+            loopSdSelect=path.substring(slash+1);
+            load(path);
+            if (returnToMenu || ultraStopping()) { loopSdSelect=""; return; }
+        }
+    }
+    void load(const String &path) {
         String ext=path.substring(path.lastIndexOf('.')+1);
         if(ext.equalsIgnoreCase("rssi")){UltraMeter::review(path);return;}
+        if(ext.equalsIgnoreCase("ook")){
+            // Read-only view. Drop any earlier .sub/.twp so "Senden" cannot pick it up afterwards.
+            free(data);data=nullptr;size=0;packet=false;dbm=0;name="";viewOnly=true;
+            UltraMeter::OokView::review(path);
+            return;
+        }
         const bool twp=ext.equalsIgnoreCase("twp");
         if (!twp && !ext.equalsIgnoreCase("sub")) { displayError("Nur .sub / .twp",true); return; }
         File f=SD.open(path,FILE_READ);
@@ -60,7 +92,7 @@ struct Document {
         if (err) { free(buf); displayError(err,true); return; }
         free(data);
         data=buf; size=n; meta=temp; name=path.substring(path.lastIndexOf('/')+1);
-        packet=twp; dbm=0;
+        packet=twp; dbm=0; viewOnly=false;
         details();
     }
     void details() const {
@@ -136,13 +168,13 @@ public:
             rows.emplace_back("Datei öffnen",[&](){doc.open();});
             rows.emplace_back("Dateiinfo",[&](){doc.details();});
             rows.emplace_back("Kopie speichern",[&](){doc.save();});
-            rows.emplace_back("Signalmesser",[](){UltraMeter::openMeter();});
+            rows.emplace_back("Signalmesser",[&](){doc.meter();});
             rows.emplace_back("Empfangen",[&](){doc.receive();});
             rows.emplace_back("Senden",[&](){
-                if(!doc.data || doc.packet) UltraSend::openTest(doc.data,doc.size);
+                if(!doc.viewOnly && (!doc.data || doc.packet)) UltraSend::openTest(doc.data,doc.size);
             });
             rows[1].enabled=rows[2].enabled=doc.data!=nullptr;
-            rows[5].enabled=!doc.data || doc.packet;
+            rows[5].enabled=!doc.viewOnly && (!doc.data || doc.packet);
             if(doc.unsaved) rows[2].label="Paket speichern";
             ultraChildBack=false;
             index=loopOptions(rows,MENU_TYPE_SUBMENU,"Sub-GHz",index);

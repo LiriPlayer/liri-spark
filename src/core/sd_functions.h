@@ -55,6 +55,11 @@ String loopSD(
     bool interpreter = false
 );
 
+// One-shot options for the next loopSD() call: preselect this file name, and
+// let Back leave the picker instead of climbing to the parent folder.
+extern String loopSdSelect;
+extern bool loopSdBackExits;
+
 void viewFile(FS &fs, const String &filepath);
 
 bool checkLittleFsSize();

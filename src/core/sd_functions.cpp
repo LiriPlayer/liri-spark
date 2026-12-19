@@ -24,6 +24,8 @@
 
 // SPIClass sdcardSPI;
 String fileToCopy;
+String loopSdSelect;
+bool loopSdBackExits = false;
 std::vector<FileList> fileList;
 
 /***************************************************************************************
@@ -641,6 +643,17 @@ String loopSD(FS &fs, bool filePicker, const String &allowed_ext, String rootPat
     };
     readFs(fs, Folder, allowed_ext);
     rebuildSdOptions();
+    const bool backExits = loopSdBackExits;
+    loopSdBackExits = false;
+    if (loopSdSelect.length()) {
+        for (size_t i = 0; i < fileList.size(); ++i) {
+            if (!fileList[i].folder && fileList[i].filename == loopSdSelect) {
+                index = i;
+                break;
+            }
+        }
+        loopSdSelect = "";
+    }
 
     while (1) {
         if (exit) break; // stop this loop and return to the previous loop
@@ -662,6 +675,7 @@ String loopSD(FS &fs, bool filePicker, const String &allowed_ext, String rootPat
         index = loopOptions(sdOptions, MENU_TYPE_REGULAR, "", index, interpreter, true, PAGE_JUMP_SIZE, false);
 
         if (index < 0) { // ESC
+            if (backExits) break;
         BACK_FOLDER:
             if (Folder == "/") break;
             Folder = Folder.substring(0, Folder.lastIndexOf('/'));
