@@ -3,6 +3,9 @@
 #include "ultra_activity.h"
 #include <Preferences.h>
 #include <esp_heap_caps.h>
+// P2 picture background (ultra_pics.cpp), global: ultra_dial.inc sits inside namespace Watch.
+bool ultraPicFaceReady();
+void ultraPicFaceDraw(int,int);
 
 #include "ultra_raise.inc"
 
@@ -61,6 +64,7 @@ void ultraSettings(std::vector<Option> &list) {
 #include "ultra_extra.inc"
 #include "ultra_colors.inc"
 #include "ultra_energy.inc"
+#include "ultra_usbdrive.inc"
 #include "ultra_shortcuts.inc"
 
 extern void ultraText(const String &,int,int,int,uint16_t,uint16_t);
@@ -81,14 +85,14 @@ static void text(const String &s, int x, int y, int size, uint16_t col) {
 #include "ultra_dial.inc"
 
 // Raster and hit targets are computed together for both panel orientations.
-static void icon(int id,int x,int y,uint16_t c) {
+static void icon(int id,int x,int y,uint16_t c,uint16_t fill) {
     auto line=[&](int a,int b,int d,int e) {
         tft.drawLine(x+a,y+b,x+d,y+e,c);
         tft.drawLine(x+a+1,y+b,x+d+1,y+e,c);
     };
     switch(id) {
         case 0:
-            for(int r=8;r<=24;r+=8) tft.drawArc(x,y+12,r,r-2,135,225,c,sea);
+            for(int r=8;r<=24;r+=8) tft.drawArc(x,y+12,r,r-2,135,225,c,fill);
             tft.fillCircle(x,y+12,3,c); break;
         case 1:
             line(-11,-10,9,9); line(9,9,0,17); line(0,17,0,-17);
@@ -113,11 +117,13 @@ static void grid(int selected, bool highlight,std::vector<Option> *copy=nullptr)
     const int page=selected/perPage, count=int(rows.size()), pages=(count+5)/6;
     const int w=tftWidth, floor=tftHeight, pad=34;
     const int cw=(w-2*pad-10)/2, ch=(floor-50-66-20)/3;
+    const auto &p=SparkUI::menu();
+    const bool themed=SparkUI::current().menu!=SparkUI::Classic;
     const uint16_t colors[]={mint,0x8ddf,0xfd2d,0x873a,0xfe70,0xc59f};
     GuitionCanvasGuard frame;
     tft.fillScreen(black);
     tft.setTextDatum(TL_DATUM);
-    ultraText("Module  "+String(page+1)+"/"+String(pages),w/2,39,w-140,mint,black);
+    ultraText("Module  "+String(page+1)+"/"+String(pages),w/2,39,w-140,p.accent,black);
     for(int i=0;i<count;i++) {
         auto &o=rows[i];
         o.hovered=i==selected; o.w=o.h=0;
@@ -125,21 +131,25 @@ static void grid(int selected, bool highlight,std::vector<Option> *copy=nullptr)
         const int j=i%6;
         const int x=pad+(j%2)*(cw+10), y=66+(j/2)*(ch+10);
         o.x=x;o.y=y;o.w=cw;o.h=ch;
-        tft.fillRoundRect(x,y,cw,ch,18,j==0||j==3?sea:slate);
-        if (highlight && i==selected)
-            for(int a=0;a<3;a++) tft.drawRoundRect(x+a,y+a,cw-2*a,ch-2*a,18-a,orange);
+        const bool focus=highlight && i==selected;
+        const uint16_t fill=themed?(focus?p.active:p.surface):(j==0||j==3?sea:slate);
+        const uint16_t ink=themed?(focus?p.text:p.accent):colors[j];
+        tft.fillRoundRect(x,y,cw,ch,18,fill);
+        if(themed && !focus)tft.drawRoundRect(x,y,cw,ch,18,p.edge);
+        if (focus)
+            for(int a=0;a<3;a++) tft.drawRoundRect(x+a,y+a,cw-2*a,ch-2*a,18-a,p.focus);
         const String &name=o.label;
         int id=0;
         for(const char *s:{"WLAN","Bluetooth","GPS","NFC","Dateien","System"}) {
             if(name==s) break;
             ++id;
         }
-        if(name=="Sub-GHz") UltraSub::pulse(x+cw/2,y+ch/2-(ch<90?11:16),colors[j]);
+        if(name=="Sub-GHz") UltraSub::pulse(x+cw/2,y+ch/2-(ch<90?11:16),ink);
         else if(id==6) {
-            tft.drawRoundRect(x+cw/2-18,y+ch/2-32,36,32,9,colors[j]);
-            text(name.substring(0,1),x+cw/2,y+ch/2-27,3,colors[j]);
-        } else icon(id,x+cw/2,y+ch/2-(ch<90?11:16),colors[j]);
-        ultraText(name,x+cw/2,y+ch/2+19,cw-16,white,j==0||j==3?sea:slate);
+            tft.drawRoundRect(x+cw/2-18,y+ch/2-32,36,32,9,ink);
+            text(name.substring(0,1),x+cw/2,y+ch/2-27,3,ink);
+        } else icon(id,x+cw/2,y+ch/2-(ch<90?11:16),ink,fill);
+        ultraText(name,x+cw/2,y+ch/2+19,cw-16,p.text,fill);
     }
     if(!copy) ultraPaintNav(pages>1,0,true);
     tft.setTextSize(FP);
@@ -302,7 +312,7 @@ static void ultraOverlayDrawFn(void *p){
         tft.setTextSize(2);
         tft.setTextColor(Watch::white,Watch::black);
         tft.drawCentreString(String(a.name).substring(0,22),cx,cy-38,1);
-        tft.setTextColor(Watch::mint,Watch::black);
+        tft.setTextColor(SparkUI::menu().accent,Watch::black);
         tft.drawCentreString(state.substring(0,22),cx,cy-12,1);
     }
     if(holding && a.mode<LiveUI::modules){
@@ -339,7 +349,7 @@ int ultraOverlayPaint(int mode,bool quiet,const char *name,const char *status,in
 static void ultraHome(std::vector<MenuItemInterface *> &items, int &index) {
     loadUltraPreferences();
     ultraLoadExtras();
-    DialColors::load();
+    (void)SparkUI::current();
     static bool face=true;
     const std::vector<Option> dialButtons={{"Menü",[](){}}};
     int pending=-1;
@@ -436,7 +446,7 @@ static void ultraHome(std::vector<MenuItemInterface *> &items, int &index) {
         const int drag=max(-45,min(45,delta/2));
         if(!face && drag!=lastDrag && millis()-dragTime>=30){
             tft.fillRect(tftWidth/2-74,55,148,8,0);
-            if(drag) tft.fillRoundRect(tftWidth/2-24+drag,56,48,5,2,Watch::mint);
+            if(drag) tft.fillRoundRect(tftWidth/2-24+drag,56,48,5,2,SparkUI::menu().accent);
             lastDrag=drag;dragTime=millis();
         }
         if(interpreter_state>0){leave();return;}

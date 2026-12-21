@@ -11,28 +11,29 @@ static void rememberModules(int selected){
 static void sessionBar(const char *name,const char *status,int mode,int hold){
     const int w=tftWidth,y=UltraUI::navTop(tftHeight),h=UltraUI::navHeight;
     const int x=LiveUI::edge(w),right=w-x;
-    constexpr uint16_t body=0x18E3, red=0xf9e7;
+    const auto &p=SparkUI::menu();
+    const uint16_t body=SparkUI::current().menu?p.surface:0x18E3, red=0xf9e7;
     tft.fillRoundRect(34,y,w-68,h,h/2,body);
-    tft.drawRoundRect(34,y,w-68,h,h/2,orange);
+    tft.drawRoundRect(34,y,w-68,h,h/2,p.focus);
     const int left=(34+x)/2+3;
     tft.fillRoundRect(left-8,y+8,16,14,3,red);
     text("Stopp",left,y+29,2,white);
     const int end=w-left;
     if(mode==LiveUI::modules){
-        for(int i=-1;i<=1;i++) tft.fillCircle(end+i*10,y+15,3,mint);
+        for(int i=-1;i<=1;i++) tft.fillCircle(end+i*10,y+15,3,p.accent);
         text("Mehr",end,y+29,2,white);
     }else{
-        ultraText("Zurück",end,y+27,76,mint,body);
+        ultraText("Zurück",end,y+27,76,p.accent,body);
     }
     const bool showHold=hold>=0 && hold<=1000;
-    tft.fillRoundRect(x,y+4,right-x,h-8,20,orange);
+    tft.fillRoundRect(x,y+4,right-x,h-8,20,p.focus);
     const int limit=(right-x-22)/12;
     String title=name, line=status;
     if(title.length()>limit) title=title.substring(0,limit-2)+"..";
     if(line=="Halten = beenden") line="1,2 s halten";
     if(showHold) line="Halten...";
     if(hold>1000){
-        ultraText(line,w/2,y+27,right-x-16,black,orange);
+        ultraText(line,w/2,y+27,right-x-16,black,p.focus);
     }else{
         if(line.length()>limit) line=line.substring(0,limit-2)+"..";
         text(title,w/2,y+9,2,black);
@@ -40,12 +41,13 @@ static void sessionBar(const char *name,const char *status,int mode,int hold){
     }
     if(showHold){
         const int bw=w-130;
-        tft.fillRoundRect(65,y+h+2,bw,7,3,slate);
+        tft.fillRoundRect(65,y+h+2,bw,7,3,p.surface);
         tft.fillRoundRect(65,y+h+2,max(7,bw*hold/1000),7,3,red);
     }
 }
 static void liveMenu(const char *name,const char *status,int mode,int hold){
     const auto v=ultraView();
+    const auto &p=SparkUI::menu();
     const int w=tftWidth,h=tftHeight,cx=w/2;
     tft.setTextDatum(TL_DATUM);
     if(mode==LiveUI::modules){
@@ -53,7 +55,7 @@ static void liveMenu(const char *name,const char *status,int mode,int hold){
     }else{
         tft.fillScreen(black);
         String title=mode==LiveUI::restart ? "Timer neu starten?" : mode==LiveUI::change ? "Modul wechseln" : String("Mehr   /   ")+name;
-        ultraText(title,cx,41,w-108,mint,black);
+        ultraText(title,cx,41,w-108,p.accent,black);
         ultraText(status,cx,80,w-80,white,black);
         if(mode==LiveUI::change && v.target>=0 && size_t(v.target)<modules.size()){
             ultraText(String("Für ")+modules[v.target].label,cx,LiveUI::top(h,0)+21,w-72,white,black);
@@ -68,7 +70,7 @@ static void liveMenu(const char *name,const char *status,int mode,int hold){
                 const bool fix=sscanf(status,"%d Pkt %d Sat",&pts,&sats)==2;
                 const bool search=sscanf(status,"Suche %d Sat",&sats)==1;
                 ultraText(fix?String(pts)+" Punkte gespeichert":search?"Suche GPS-Fix":"Warte auf GPS",cx,LiveUI::top(h,1)+22,w-70,white,black);
-                if(fix || search) ultraText(String(sats)+" Satelliten",cx,LiveUI::top(h,2)+22,w-70,mint,black);
+                if(fix || search) ultraText(String(sats)+" Satelliten",cx,LiveUI::top(h,2)+22,w-70,p.accent,black);
             }
         }
         for(int i=0;i<4;i++){
@@ -84,9 +86,9 @@ static void liveMenu(const char *name,const char *status,int mode,int hold){
                 default:continue;
             }
             const int y=LiveUI::top(h,i),bh=LiveUI::rowHeight(h)-8;
-            const uint16_t bg=action==QuickAction::Awake && v.awake ? sea:slate;
+            const uint16_t bg=action==QuickAction::Awake && v.awake ? p.active:p.surface;
             tft.fillRoundRect(36,y,w-72,bh,16,bg);
-            ultraText(caption,cx,y+bh/2,w-96,action==QuickAction::Confirm?orange:white,bg);
+            ultraText(caption,cx,y+bh/2,w-96,action==QuickAction::Confirm?p.focus:p.text,bg);
         }
     }
     sessionBar(name,status,mode,hold);

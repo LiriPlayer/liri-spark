@@ -333,14 +333,20 @@ static bool liriNear(uint16_t a, uint16_t b) {
            abs((a & 31) - (b & 31)) <= 2;
 }
 #endif
-// Liri Spark start screen: Lirifee, small L next to the name, credit to Bruce.
+// Liri Spark start screen: own JPG from /LiriSpark/start (P2) or the built-in
+// Lirifee with "Liri Spark Watch"; the Bruce credit is on the About page.
+extern bool ultraPicStart(int, int);
 static void liri_boot_screen() {
+    if (ultraPicStart(tftWidth, tft.height())) {
+        Serial.println("[Liri] boot screen");
+        return;
+    }
     tft.fillScreen(TFT_BLACK);
-    const int y = tftHeight / 2 - (LIRI_FEE_H + 90) / 2 - 20;
-    const int feeX = (tftWidth - LIRI_FEE_W) / 2;
+    // One JPEG holds fairy, L and "Liri Spark Watch" (start screen A), centred on the whole panel.
+    const int feeX = (tftWidth - LIRI_START_W) / 2;
+    const int y = max(0, (tft.height() - LIRI_START_H) / 2);
 #if defined(USE_CANVAS)
-    // Reference pixels of liri_fee_jpg, decoded on the PC (x, y, RGB565).
-    static const uint16_t ref[][3] = {{58, 154, 0x79E5}, {84, 60, 0xE448}, {50, 102, 0x7963}, {142, 84, 0xFDAE}};
+    const auto &ref = liri_start_ref;
     int refIdx[4];
     for (int i = 0; i < 4; ++i) refIdx[i] = liriFbIndex(feeX + ref[i][0], y + ref[i][1]);
     const int t = liriFbIndex(5, 5);
@@ -359,8 +365,7 @@ static void liri_boot_screen() {
         res = String(a == 0xF800 ? "native ok" : "native FAIL") + (b == 0xF800 ? ", panel ok" : ", panel FAIL");
     }
 #endif
-    // Fairy stored as JPEG (~9 KB instead of 72 KB raw RGB565).
-    if (!showJpeg(liri_fee_jpg, sizeof(liri_fee_jpg), feeX, y, false)) Serial.println("[Liri] fee jpg failed");
+    if (!showJpeg(liri_start_jpg, sizeof(liri_start_jpg), feeX, y, false)) Serial.println("[Liri] fee jpg failed");
 #if defined(USE_CANVAS)
     int ok = 0;
     String vals;
@@ -371,20 +376,6 @@ static void liri_boot_screen() {
     }
     Serial.printf("[Liri] colour test: %s, jpeg %d/4 ok (got/want%s)\n", res.c_str(), ok, vals.c_str());
 #endif
-    const bool swap = tft.getSwapBytes();
-    tft.setSwapBytes(true); // liri_l is a C array of native RGB565 values
-    const String name = "Liri Spark";
-    const int nameW = ultraTextWidth(name);
-    const int rowW = LIRI_L_W + 10 + nameW;
-    const int rowY = y + LIRI_FEE_H + 10;
-    tft.pushImage((tftWidth - rowW) / 2, rowY, LIRI_L_W, LIRI_L_H, liri_l);
-    tft.setSwapBytes(swap);
-    const int nameCx = (tftWidth - rowW) / 2 + LIRI_L_W + 10 + nameW / 2;
-    ultraText(name, nameCx, rowY + LIRI_L_H / 2, tftWidth - 40, TFT_WHITE, TFT_BLACK);
-    ultraText("Watch", tftWidth / 2, rowY + LIRI_L_H + 18, tftWidth - 40, 0xfcaa, TFT_BLACK);
-    ultraText(
-        "based on Bruce " + String(BRUCE_VERSION), tftWidth / 2, tftHeight - 70, tftWidth - 40, 0x8410, TFT_BLACK
-    );
     Serial.println("[Liri] boot screen");
 }
 #endif

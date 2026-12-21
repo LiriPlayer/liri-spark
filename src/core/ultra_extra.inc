@@ -1,11 +1,11 @@
 #include "ultra_time.h"
+#include "ultra_theme.h"
 #include "ultra_menu_state.h"
 #include "modules/badusb_ble/ducky_typer.h"
 #include <WiFi.h>
 #include <ArduinoJson.h>
 extern bool ultraFinishHome();
 extern int ultraDischargePercent();
-static int faceStyle=0;
 static std::atomic<int> alarmMinute{-1};
 static std::atomic<bool> ringing{false};
 static std::atomic<bool> tickReady{false};
@@ -17,7 +17,6 @@ static void ultraLoadExtras(){
     if(tickReady.load())return;
     Preferences p;
     if(p.begin("ultra-ui",true)){
-        faceStyle=p.getInt("face",0)==1;
         int v=p.getInt("alarm",-1);
         if(v>=0 && v<1440)alarmMinute.store(v);
         p.end();
@@ -184,12 +183,24 @@ static String piStatus(){
     }
     return "DNS erreichbar, Status unbekannt";
 }
+extern String ultraPicFaceLabel();
+extern String ultraPicStartLabel();
+extern void ultraPicMenuFace();
+extern void ultraPicMenuStart();
 void ultraExtras(std::vector<Option> &v){
     v.emplace_back("Zifferblatt",[](){
-        std::vector<Option> styles={{"Klassisch",[](){},faceStyle==0},{"Minutenleiste",[](){},faceStyle==1}};
+        const int faceStyle=SparkUI::current().minutes;
+        std::vector<Option> styles={{"Klassisch",[](){},faceStyle==0},{"Minutenleiste",[](){},faceStyle==1},
+                                    {ultraPicFaceLabel(),[](){}}};
         int pick=loopOptions(styles,MENU_TYPE_SUBMENU,"Zifferblatt",faceStyle);
-        if(pick>=0 && pick<=1 && storeNumber("face",pick))faceStyle=pick;
+        if(pick>=0 && pick<=1 && pick!=faceStyle && !ultraStopping()){
+            auto s=SparkUI::current();
+            s.minutes=pick;
+            SparkUI::save(s);
+        }
+        if(pick==2)ultraPicMenuFace();
     });
+    v.emplace_back(ultraPicStartLabel(),ultraPicMenuStart);
     int alarm=alarmMinute.load();
     v.emplace_back(alarm<0?String("Wecker: Aus"):"Wecker "+hhmm(alarm),setAlarm);
     v.emplace_back("Akkuverlauf",batteryLog);

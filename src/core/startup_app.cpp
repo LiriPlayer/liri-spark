@@ -21,7 +21,7 @@
 #include "modules/rfid/pn532ble.h"
 #include "modules/wifi/sniffer.h"
 #ifdef SOC_USB_OTG_SUPPORTED
-#include "core/massStorage.h"
+void ultraUsbDrive(); // ultra_usbdrive.inc
 #endif
 
 StartupApp::StartupApp() {
@@ -37,7 +37,7 @@ StartupApp::StartupApp() {
 #endif
     _startupApps["Custom SubGHz"] = []() { sendCustomRF(); };
 #if defined(SOC_USB_OTG_SUPPORTED)
-    _startupApps["Mass Storage"] = []() { MassStorage(); };
+    _startupApps["USB-Laufwerk"] = []() { ultraUsbDrive(); }; // Liri: statt Bruce Mass Storage
 #endif
     _startupApps["Wardriving"] = []() { Wardriving(true, true); };
     _startupApps["WardrivingNoRadio"] = []() { Wardriving(); };

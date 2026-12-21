@@ -1,4 +1,4 @@
-// Dial-only colours. Five palette indices share a single NVS transaction.
+// A manual edit overrides only the selected field of the active theme.
 extern bool ultraMenuRest();
 extern void ultraText(const String &,int,int,int,uint16_t,uint16_t);
 namespace Watch {
@@ -15,37 +15,28 @@ static constexpr Swatch palette[]={
     {"Violett",0xb49f},{"Pink",0xfb78},{"Rot",0xf965},{"Orange",0xfcaa}
 };
 static_assert(sizeof(palette)/sizeof(*palette)==16);
-struct Scheme {
-    uint8_t id[Fields]={3,0,10,2,15};
-    constexpr uint16_t get(int i) const {return palette[id[i]].rgb;}
-    constexpr int pack() const {
-        int value=0x5a;
-        for(auto v:id)value=(value<<4)|v;
-        return value;
+using SparkUI::Scheme;
+static_assert(Fields == sizeof(Scheme{}.id));
+} // namespace DialColors
+
+uint16_t SparkUI::Scheme::get(int field) const {
+    using namespace DialColors;
+    if(id[field]!=SparkUI::Auto)return DialColors::palette[id[field]].rgb;
+    const auto &p=SparkUI::dial();
+    switch(field) {
+        case Digits: return p.text;
+        case Charge: return p.secondary;
+        case Background: return 0;
+        default: return p.accent;
     }
-    static constexpr Scheme unpack(int value){
-        Scheme s;
-        if((value>>20)!=0x5a)return s;
-        for(int i=Fields-1;i>=0;--i){s.id[i]=value&15;value>>=4;}
-        return s;
-    }
-};
-static Scheme current;
-static void load(){
-    static bool loaded=false;
-    if(loaded)return;
-    Preferences p;
-    if(p.begin("ultra-ui",true)){
-        current=Scheme::unpack(p.getInt("dialRGB",0));
-        p.end();
-    }
-    loaded=true;
 }
-static bool commit(const Scheme &s){
-    if(s.pack()==current.pack())return true;
-    if(!storeNumber("dialRGB",s.pack()))return false;
-    current=s;
-    return true;
+
+namespace DialColors {
+static bool commit(const Scheme &colors, bool solid=false){
+    auto s=SparkUI::current();
+    s.dial=colors;
+    if(solid)s.face[0]=0;
+    return SparkUI::save(s);
 }
 static constexpr uint16_t blend(uint16_t ink,uint16_t bg,int a){
     const int b=7-a;
@@ -72,7 +63,7 @@ static void drawPicker(std::vector<Option> &rows,const Scheme &draft,int field){
     GuitionCanvasGuard frame;
     tft.fillScreen(0);
     tft.setTextDatum(TL_DATUM);
-    ultraText(String(titles[field])+"  "+palette[chosen].name,cx,28,w-122,0xffff,0);
+    ultraText(String(titles[field])+"  "+(chosen==SparkUI::Auto?"Motiv":palette[chosen].name),cx,28,w-122,0xffff,0);
     const uint16_t bg=draft.get(Background);
     tft.fillRoundRect(30,49,w-60,75,18,bg);
     Watch::label(time,cx-57,112,draft.get(Digits),bg,true,draft.get(Colon),2);
@@ -95,14 +86,15 @@ static void drawPicker(std::vector<Option> &rows,const Scheme &draft,int field){
     for(int i=0;i<2;i++){
         auto &b=rows[16+i];
         b.x=i?cx+6:64;b.y=h-76;b.w=cx-70;b.h=49;
-        const uint16_t fill=i?0x7739:0x10e5;
+        const uint16_t fill=i?SparkUI::menu().accent:SparkUI::menu().surface;
         tft.fillRoundRect(b.x,b.y,b.w,b.h,18,fill);
         ultraText(b.label,b.x+b.w/2,b.y+24,b.w-8,i?0:0xffff,fill);
     }
     tft.setTextSize(FP);
 }
 static void pick(int field){
-    Scheme draft=current;
+    Scheme draft=SparkUI::current().dial;
+    bool picked=false;
     std::vector<Option> rows;
     rows.reserve(18);
     for(auto &p:palette)rows.emplace_back(p.name,[](){});
@@ -120,7 +112,7 @@ static void pick(int field){
         if(isSleeping || isScreenOff){redraw=true;delay(25);continue;}
         if(redraw){
             drawPicker(rows,draft,field);
-            ultraPublish(rows,titles[field],draft.id[field]);
+            ultraPublish(rows,titles[field],draft.id[field]==SparkUI::Auto?17:draft.id[field]);
             redraw=false;
         }
         if(!(touchPoint.pressed || EscPress || NextPagePress || PrevPagePress ||
@@ -141,8 +133,8 @@ static void pick(int field){
         inputUnlock();
         previousMillis=millis();
         if(cancel || action==16 || ultraStopping())break;
-        if(action==17){if(commit(draft))break;redraw=true;}
-        if(action>=0 && action<16){draft.id[field]=action;redraw=true;}
+        if(action==17){if(!picked || commit(draft,field==Background))break;redraw=true;}
+        if(action>=0 && action<16){draft.id[field]=action;picked=true;redraw=true;}
     }
     ultraHideMenu();
     inputLock();
@@ -152,23 +144,54 @@ static void pick(int field){
     inputUnlock();
 }
 static void reset(){
-    std::vector<Option> confirm={{"Abbrechen",[](){}},{"Standard",[](){commit(Scheme{});}}};
+    std::vector<Option> confirm={{"Abbrechen",[](){}},{"Standard",[](){commit(SparkUI::defaults(SparkUI::current().theme));}}};
     loopOptions(confirm,MENU_TYPE_SUBMENU,"Farben zurücksetzen?");
 }
 } // namespace DialColors
-void ultraThemes(){
+static void dialColorMenu(){
     using namespace DialColors;
-    load();
     int index=0;
     while(!returnToMenu && !ultraStopping()){
         std::vector<Option> rows;
         for(int i=0;i<Fields;i++){
             rows.emplace_back(titles[i],[i](){pick(i);});
             rows.back().hasColor=true;
-            rows.back().color=current.get(i);
+            rows.back().color=SparkUI::current().dial.get(i);
         }
         rows.emplace_back("Standard",DialColors::reset);
-        index=loopOptions(rows,MENU_TYPE_SUBMENU,"Themen",index);
+        index=loopOptions(rows,MENU_TYPE_SUBMENU,"Farben",index);
         if(index<0)break;
     }
+}
+
+static void menuColorMenu(){
+    const auto active=SparkUI::current().menu;
+    std::vector<Option> rows;
+    for(int i=0;i<SparkUI::Count;++i){
+        const auto &p=SparkUI::themes[i];
+        rows.emplace_back(p.name,[i](){
+            auto s=SparkUI::current();
+            s.menu=i;
+            SparkUI::save(s);
+        },i==active);
+        rows.back().hasColor=true;
+        rows.back().color=p.accent;
+    }
+    loopOptions(rows,MENU_TYPE_SUBMENU,"Menüfarbe",active);
+}
+void ultraThemes(){
+    const int active=SparkUI::current().theme;
+    std::vector<Option> rows;
+    for(int i=1;i<SparkUI::Count;++i){
+        const auto &p=SparkUI::themes[i];
+        rows.emplace_back(p.name,[i](){
+            // Re-selecting the current design also clears its manual overrides.
+            if(SparkUI::apply(i))displayInfo(String(SparkUI::themes[i].name)+" übernommen",true);
+        },i==active);
+        rows.back().hasColor=true;
+        rows.back().color=p.accent;
+    }
+    rows.emplace_back("Farben",dialColorMenu);
+    rows.emplace_back("Menüfarbe",menuColorMenu);
+    loopOptions(rows,MENU_TYPE_SUBMENU,"Themen",active?active-1:0);
 }

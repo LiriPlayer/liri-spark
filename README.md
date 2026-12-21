@@ -7,6 +7,7 @@ Liri Spark is a fork of Bruce. Almost everything you see here – the tools, the
 - **Not an official Bruce release** and not affiliated with the Bruce project. Questions or problems with Liri Spark belong here, please don't send them to the Bruce team.
 - **Fixes go back to Bruce.** Changes that help every T-Watch Ultra user are sent upstream as pull requests (for example [BruceDevices/firmware#3220](https://github.com/BruceDevices/firmware/pull/3220)).
 - **What Liri Spark adds:** its own watch face, menu design and Sub-GHz screens for the T-Watch Ultra. These changes will appear on this branch (`liri-spark`). The `main` branch follows Bruce unchanged.
+- **Transmit limits are intentional.** The Sub-GHz and LoRa send paths only allow the EU 868 MHz band (868.0–868.6 MHz), low output power and a limited transmit time (duty cycle). They follow the EU/Swiss rules for short range devices. Please do not remove or raise them.
 - **License:** AGPL-3.0, same as Bruce. The Liri name and logo are not covered by the code license.
 - Part of the Liri family: [Liri Media Player](https://github.com/LiriPlayer/liri-releases).
 

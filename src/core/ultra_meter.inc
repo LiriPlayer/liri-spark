@@ -4,6 +4,10 @@
 #include <atomic>
 #include "ultra_profile.h"
 #include "ultra_ook.h"   // liri9: OOK pulse analysis (pure C++)
+#include "ultra_ook_trig.h"   // liri18-trig: wait for a pulse (pure C++)
+#include "ultra_rec_dir.h"    // liri22: /SubGHz/Aufnahmen/<NNN TT.MM>/ (pure C++)
+#include "ultra_ook_sub.h"    // liri22: Impulse saves .sub directly (pure C++)
+#include "ultra_sub_raw.h"    // liri22: same checks as Senden before writing .sub
 extern bool prepareBoardLoRaRadio();
 extern bool ultraSelectAntenna(bool usb);
 extern int getLoraBusyPin();
@@ -12,6 +16,8 @@ extern SX1262 *lora1262;
 extern SX1276 *lora1276;
 extern int ultraTextWidth(const String &);
 extern void ultraHapticTick();
+// liri23: send a saved .sub with the radio this tool already owns (defined in ultra_send.inc).
+extern const char *ultraLiveSend(Module &mod,SX1262 &radio,const char *path);
 #include <algorithm>
 
 // 14g2: tap latch from boards/lilygo-t-watch-ultra/interface.cpp (global scope).
@@ -84,8 +90,9 @@ struct Focus {
 };
 struct View {
     Focus focus;
-    int mode=2; // auto: alternate LoRa and FSK, never infer modulation from MHz
+    int mode=2; // auto: alternate LoRa and FSK, never infer modulation from MHz; 3 = OOK (liri23)
     bool fsk=false;
+    uint32_t rate=0;   // liri23: OOK samples per second
     bool recording=false,partial=false;
     uint32_t page=0,pages=0;
     int count=columns;
@@ -134,7 +141,7 @@ static void paint(const Trace &trace,int selected,uint32_t remaining,bool usb,co
         if(!view.recording){
             int x=(194+w-148)/2;
             tft.fillRoundRect(x-31,15,62,48,16,slate);
-            ultraText(view.mode==2?"Auto":view.fsk?"FSK":"LoRa",x,39,60,mint,slate);
+            ultraText(view.mode==2?"Auto":view.mode==3?"OOK":view.fsk?"FSK":"LoRa",x,39,60,mint,slate);
         }
         tft.fillRoundRect(34,15,160,48,17,sea);
         tft.fillCircle(53,39,6,0xfaaa);
@@ -192,7 +199,10 @@ static void paint(const Trace &trace,int selected,uint32_t remaining,bool usb,co
     else {
       ultraText("-12 s",x0+24,bottom-19,66,muted,slate);
       {
-        if(view.recording || view.mode==2)
+        if(view.mode==3){
+            snprintf(buf,sizeof(buf),"OOK %luk/s",(unsigned long)((view.rate+500)/1000));
+            ultraText(buf,(x0+x1)/2,bottom-19,110,muted,slate);
+        }else if(view.recording || view.mode==2)
             ultraText(view.fsk?"FSK":"LoRa",(x0+x1)/2,bottom-19,80,muted,slate);
         else {
             snprintf(buf,sizeof(buf),"%u:%02u",seconds/60,seconds%60);
@@ -337,6 +347,12 @@ static const char *measure(Module &mod,SX1262 &radio,Received *rx){
     View view;
     Interval interval;
     uint32_t polls=0,slots=0,lastDraw=0;
+    // liri23: OOK mode. Declared before the lambdas so it stops before the radio is released.
+    LiveOok::Sampler sampler;
+    Pulse::Store store;
+    uint32_t ookMs=0,ookSaved=0,ookSeen=0;
+    static char ookNote[48];
+    static char sendable[112];sendable[0]=0;
     auto finish=[&](){
         // Preserve the last fraction of a slot when the user stops before a redraw.
         if(rec.active && interval.raw && rec.block.count){
@@ -375,7 +391,22 @@ static const char *measure(Module &mod,SX1262 &radio,Received *rx){
     auto run=[&]()->const char*{
       while(!ultraStopping() && !returnToMenu && (rec.active || millis()-start<duration)){
         int target=choice(selected);
-        if(target>=10 && target<10+columns){
+        // liri23: every radio change below needs the SPI bus and the chip without the sampler.
+        // The overlay painter runs on core 0 below the sampler: pause while it is open.
+        if(sampler.running() && ((target!=selected && !(target>=10 && target<10+columns)) || ultraOverlayBusy())){
+            sampler.halt();tune=true;
+        }
+        if(target>=10 && target<10+columns && view.mode==3 && sendable[0] && millis()-message<15000){
+            // liri23: tap on the graph while «Senden» shows: send the signal just saved.
+            sampler.halt();
+            const char *err=ultraLiveSend(mod,radio,sendable);
+            Serial.printf("[LiveOOK] send %s -> %s\n",sendable,err?err:"ok");
+            snprintf(ookNote,sizeof(ookNote),"%s",err?err:"Gesendet");
+            sendable[0]=0;
+            if(!mode(true))return "Profilfehler";
+            view.note=ookNote;message=millis();lastDraw=0;
+            forgetTaps();
+        }else if(target>=10 && target<10+columns){
             view.focus.select(trace,target-10);
         }else if(target==toggleRecord){
             if(rec.active){
@@ -397,14 +428,15 @@ static const char *measure(Module &mod,SX1262 &radio,Received *rx){
                 trace.add(switched,first,view.fsk?128:0);
                 view.note=rec.begin(trace,selected,usb,switched);
                 lastStatus=UINT32_MAX;
+                if(view.mode==3){tune=true;ookMs=switched;ookSaved=0;}
             }
             message=millis();
         }else if(target==-1)break;
         else if(rec.active && target!=selected){
             view.note="Aufnahme läuft";message=millis();
         }else if(target==changeMode){
-            int next=(view.mode+1)%3;view=View{};view.mode=next;
-            if(!mode(next==1))return "Profilfehler";
+            int next=(view.mode+1)%4;view=View{};view.mode=next;
+            if(!mode(next==1 || next==3))return "Profilfehler";
             trace=Trace{};interval=Interval{};
         }else if(target==switchAntenna || target!=selected){
             if(radio.standby()!=RADIOLIB_ERR_NONE)return "Funkfehler";
@@ -434,9 +466,59 @@ static const char *measure(Module &mod,SX1262 &radio,Received *rx){
             tune=false;
             if(!rec.active)ultraToolStatus(MHz(selected).text);
             delay(12);
+            if(view.mode==3){
+                if(ultraOverlayBusy())tune=true;   // restart after the overlay closes
+                else if(!sampler.start())return "OOK: RAM/SPI fehlt";
+                ookMs=millis();
+            }
         }
         const uint32_t now=millis();
         if((!rec.active && now-start>=duration) || ultraStopping())break;
+        if(view.mode==3){
+            UltraLiveOok::Column c;
+            bool fresh=false;
+            while(sampler.s.cols.get(c)){
+                ookMs+=period;
+                trace.add(ookMs,c.raw,128);++slots;++polls;fresh=true;
+                if(rec.active){
+                    if(const char *err=rec.append(trace)){rec.finish(lowBattery());return err;}
+                }
+            }
+            UltraLiveOok::Event e;
+            while(sampler.s.events.get(e)){
+                ++ookSeen;
+                uint32_t pulses=0;char name[40]={};
+                const char *err=LiveOok::handle(sampler,e,store,selected,rec.active,name,sizeof(name),pulses);
+                if(err)snprintf(ookNote,sizeof(ookNote),"%s",err);
+                else if(rec.active){
+                    ++ookSaved;
+                    if(Pulse::lastSub[0]){
+                        snprintf(sendable,sizeof(sendable),"%s",Pulse::lastSub);
+                        snprintf(ookNote,sizeof(ookNote),"%lu: %s  Tippen=Senden",(unsigned long)ookSaved,name);
+                    }else snprintf(ookNote,sizeof(ookNote),"%lu: %s",(unsigned long)ookSaved,name);
+                }
+                else snprintf(ookNote,sizeof(ookNote),"%s",name);
+                view.note=ookNote;message=millis();fresh=true;
+            }
+            view.rate=sampler.rateHz;
+            if(fresh){
+                if(rec.active){
+                    unsigned sec=(now-rec.started)/1000;
+                    if(lastStatus!=sec){
+                        char buf[24];snprintf(buf,sizeof(buf),"REC %u:%02u",sec/60,sec%60);
+                        ultraToolStatus(buf);lastStatus=sec;
+                    }
+                }
+                if(now-message>(sendable[0]?15000u:4000u)){view.note=nullptr;sendable[0]=0;}
+                view.recording=rec.active;
+                if(!ultraOverlayBusy() && (slots<3 || now-lastDraw>=150)){
+                    paint(trace,selected,rec.active?now-rec.started:duration-(now-start),usb,view);
+                    lastDraw=now;
+                }
+            }
+            delay(10);
+            continue;
+        }
         uint8_t raw=0,kind=0,packet=0;
         if(mod.SPIreadStream(RADIOLIB_SX126X_CMD_GET_RSSI_INST,&raw,1)!=RADIOLIB_ERR_NONE || !raw)
             return "Messfehler";

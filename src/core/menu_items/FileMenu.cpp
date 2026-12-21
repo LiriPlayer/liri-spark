@@ -1,9 +1,10 @@
 #include "FileMenu.h"
 #include "core/display.h"
-#include "core/massStorage.h"
 #include "core/sd_functions.h"
 #include "core/utils.h"
 #include "core/wifi/webInterface.h"
+
+void ultraUsbDrive(); // ultra_usbdrive.inc
 
 void FileMenu::optionsMenu() {
     options.clear();
@@ -12,7 +13,7 @@ void FileMenu::optionsMenu() {
     options.push_back({"WebUI", loopOptionsWebUi});
 
 #if defined(SOC_USB_OTG_SUPPORTED)
-    options.push_back({"Mass Storage", [=]() { MassStorage(); }});
+    options.push_back({"USB-Laufwerk", [=]() { ultraUsbDrive(); }}); // Liri: statt Bruce Mass Storage
 #endif
     addOptionToMainMenu();
 

@@ -4,6 +4,7 @@
 #include "ultra_menu_state.h"
 #include "ultra_activity.h"
 #include "ultra_time.h"
+#include "ultra_theme.h"
 #define ULTRA_ROUNDED_UI 1
 #endif
 #include "epaper.h"
@@ -202,7 +203,7 @@ void TouchFooter(uint16_t color) {
     for (int i = 0; i < 3; i++) {
         const int left = UltraUI::footerEdge(tftWidth, i) + 2;
         const int right = UltraUI::footerEdge(tftWidth, i + 1) - 2;
-        const uint16_t bg=i==1?0xfcaa:0x1145;
+        const uint16_t bg=i==1?SparkUI::menu().focus:SparkUI::menu().active;
         tft.fillRoundRect(left,top,right-left,UltraUI::footerHeight,11,bg);
         ultraText(i==0?"<":i==1?"OK":">",(left+right)/2,top+11,right-left-10,i==1?0:0xffff,bg);
     }
@@ -420,13 +421,13 @@ void displayRedStripe(const String &text, uint16_t fgcolor, uint16_t bgcolor) {
         cuts[++used]=end;
     }
     const int height=used*27+34,top=(tftHeight-height)/2;
-    tft.fillRoundRect(40,top,w,height,20,0x10e5);
+    tft.fillRoundRect(40,top,w,height,20,SparkUI::menu().surface);
     tft.fillRoundRect(tftWidth/2-24,top+6,48,5,2,bgcolor);
     for(int j=0;j<used;j++) {
         String line=text.substring(cuts[j],cuts[j+1]);
         line.trim();
         if(j==used-1 && cuts[used]<int(text.length())) line+="..";
-        ultraText(line,tftWidth/2,top+30+j*27,w-36,TFT_WHITE,0x10e5);
+        ultraText(line,tftWidth/2,top+30+j*27,w-36,TFT_WHITE,SparkUI::menu().surface);
     }
     return;
 #endif
@@ -809,7 +810,9 @@ extern volatile int ultraDragX, ultraDragY;
 // or back (arrow) as an accent pill in the middle, large chevrons at the sides.
 // drag > 0 pulls the previous page, < 0 the next one (finger follows).
 void ultraPaintNav(bool paging, int drag, bool clock) {
-    constexpr uint16_t body = 0x18E3, accent = 0xFCAA, pullBg = 0x1145, pullInk = 0x7739, off = 0x528A;
+    const auto &p = SparkUI::menu();
+    const uint16_t body = SparkUI::current().menu ? p.surface : 0x18E3;
+    const uint16_t accent = p.focus, pullBg = p.active, pullInk = p.accent, off = 0x528A;
     const int w = tftWidth, x0 = UltraUI::navPad, x1 = w - UltraUI::navPad;
     const int y = UltraUI::navTop(tftHeight), h = UltraUI::navHeight, r = h / 2, cy = y + h / 2;
     tft.fillRoundRect(x0, y, x1 - x0, h, r, body);
@@ -838,7 +841,7 @@ void ultraPaintNav(bool paging, int drag, bool clock) {
         const int s1 = side == 0 ? UltraUI::navEdge(w, 1) - 4 : x1 - 6;
         if (pulling) tft.fillRoundRect(s0, y + 6, s1 - s0, h - 12, (h - 12) / 2, pullBg);
         const int sx = (s0 + s1) / 2 + (side == 0 ? 4 : -4) - (pulling ? drag : 0);
-        const uint16_t ink = pulling ? pullInk : (paging ? TFT_WHITE : off);
+        const uint16_t ink = pulling ? pullInk : (paging ? p.text : off);
         for (int t = -1; t <= 1; ++t) {
             tft.drawLine(sx + t - 6 * dir, cy - 12, sx + t + 6 * dir, cy, ink);
             tft.drawLine(sx + t - 6 * dir, cy + 12, sx + t + 6 * dir, cy, ink);
@@ -857,10 +860,6 @@ int ultraNavHit(int x, int y) {
 namespace {
 constexpr int tileCount = 6;
 constexpr int tileGap = 10;
-constexpr uint16_t tileOrange = 0xFCAA;
-constexpr uint16_t tileMint = 0x7739;
-constexpr uint16_t tileDark = 0x10E5;
-constexpr uint16_t tileGreen = 0x1145;
 
 struct UltraMenuRect {
     int x, y, w, h;
@@ -917,6 +916,8 @@ void ultraDrawSubmenu(int index, std::vector<Option> &opts, const char *title, b
     if (index < 0 || index >= count) return;
     const int first = index - index % tileCount;
     const int pages = (count + tileCount - 1) / tileCount;
+    const auto &p = SparkUI::menu();
+    const bool themed = SparkUI::current().menu != SparkUI::Classic;
     const bool newPage = !s_submenuChromeDrawn || first != s_submenuViewFirst;
     if (s_submenuMarqueeIndex != index) s_submenuMarqueeStartMs = millis();
     s_submenuMarqueeActive = false;
@@ -932,7 +933,7 @@ void ultraDrawSubmenu(int index, std::vector<Option> &opts, const char *title, b
         const int keep=room-16-int(page.length())*15;
         if(MenuType::fit(heading,0,room-int(page.length())*15,false)<int(heading.length()))
             heading=heading.substring(0,MenuType::fit(heading,0,keep,false))+"..";
-        ultraText(heading+page,tftWidth/2,46,room,tileMint,TFT_BLACK);
+        ultraText(heading+page,tftWidth/2,46,room,SparkUI::menu().accent,TFT_BLACK);
         ultraDrawNav(pages > 1);
         s_submenuChromeDrawn = true;
         s_submenuViewFirst = first;
@@ -945,14 +946,32 @@ void ultraDrawSubmenu(int index, std::vector<Option> &opts, const char *title, b
         const auto b = ultraTile(i - first);
         o.x = b.x; o.y = b.y; o.w = b.w; o.h = b.h;
         const int radius = 16;
-        const uint16_t fill = focus ? 0x3923 : (o.selected ? tileGreen : tileDark);
+        const bool sample = o.hasColor && title &&
+            ((count==6 && i<4 && !strcmp(title,"Themen")) || (count==5 && !strcmp(title,"Menüfarbe")));
+        const auto &paint = sample ? SparkUI::themes[i + (count==6 ? 1 : 0)] : p;
+        const uint16_t fill = focus && !themed && !sample ? 0x3923 :
+                              (focus || o.selected ? paint.active : paint.surface);
         tft.fillRoundRect(b.x, b.y, b.w, b.h, radius, fill);
-        if (focus || o.hasColor || o.selected) {
-            const uint16_t border = focus ? tileOrange : (o.hasColor ? o.color : tileMint);
+        if (themed || focus || o.hasColor || o.selected) {
+            const uint16_t border = focus ? paint.focus : o.selected ? paint.accent :
+                                    o.hasColor ? o.color : paint.edge;
             for (int d = 0; d < (focus ? 3 : 1); ++d)
                 tft.drawRoundRect(b.x + d, b.y + d, b.w - 2 * d, b.h - 2 * d, radius - d, border);
         }
-        if (o.hasColor && title && strcmp(title,"Themen")==0 && count==6) {
+        if (sample) {
+            const int cx=b.x+b.w/2, cy=b.y+b.h/2;
+            // Three colours of the actual dial, with a check for the active design.
+            ultraText(o.label,cx,cy-12,b.w-14,paint.text,fill);
+            tft.fillCircle(cx-18,cy+15,6,paint.text);
+            tft.fillCircle(cx,cy+15,6,paint.accent);
+            tft.fillCircle(cx+18,cy+15,6,paint.secondary);
+            if(o.selected)for(int d=0;d<3;++d){
+                tft.drawLine(cx+33,cy+14+d,cx+37,cy+18+d,paint.accent);
+                tft.drawLine(cx+37,cy+18+d,cx+46,cy+9+d,paint.accent);
+            }
+            continue;
+        }
+        if (o.hasColor && title && strcmp(title,"Farben")==0 && count==6) {
             const int cx=b.x+b.w/2, cy=b.y+b.h/2;
             ultraText(o.label,cx,cy-15,b.w-14,TFT_WHITE,fill);
             tft.fillRoundRect(cx-36,cy+4,72,22,11,o.color);
@@ -965,14 +984,14 @@ void ultraDrawSubmenu(int index, std::vector<Option> &opts, const char *title, b
                 const int cx=b.x+b.w/2, cy=b.y+b.h/2;
                 ultraText(o.label.substring(0,cut),cx,cy-15,b.w-14,TFT_WHITE,fill);
                 const String state=o.label.substring(cut+2);
-                const uint16_t ink=state=="Fehler"?0xfcaa:state=="Aus"?0xbdf7:tileMint;
+                const uint16_t ink=state=="Fehler"?0xfcaa:state=="Aus"?0xbdf7:SparkUI::menu().accent;
                 ultraText(state,cx,cy+15,b.w-14,ink,fill);
                 continue;
             }
         }
         if (o.selected || o.hasColor)
-            tft.fillRoundRect(b.x + b.w / 2 - 14, b.y + 5, 28, 4, 2, o.hasColor ? o.color : tileMint);
-        ultraDrawLabel(o.label,b,focus,!o.enabled ? 0x8410 : (o.selected ? tileMint : TFT_WHITE),fill);
+            tft.fillRoundRect(b.x + b.w / 2 - 14, b.y + 5, 28, 4, 2, o.hasColor ? o.color : SparkUI::menu().accent);
+        ultraDrawLabel(o.label,b,focus,!o.enabled ? 0x8410 : (o.selected ? p.accent : p.text),fill);
     }
     s_submenuMarqueeIndex = index;
     tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
@@ -1636,9 +1655,9 @@ void progressHandler(int progress, size_t total, const String &message) {
     GuitionCanvasGuard frame;
     const int track=tftWidth-104;
     int filled=int(uint64_t(track)*min(size_t(max(progress,0)),total)/total);
-    tft.fillRoundRect(52,tftHeight-47,track,12,6,tileDark);
-    if(filled>0)tft.fillRoundRect(52,tftHeight-47,filled,12,6,tileMint);
-    if(progress==0)displayRedStripe(message,TFT_WHITE,tileMint);
+    tft.fillRoundRect(52,tftHeight-47,track,12,6,SparkUI::menu().surface);
+    if(filled>0)tft.fillRoundRect(52,tftHeight-47,filled,12,6,SparkUI::menu().accent);
+    if(progress==0)displayRedStripe(message,TFT_WHITE,SparkUI::menu().accent);
     return;
 #endif
     int barHeight = LH * FP + 5;
@@ -2220,7 +2239,7 @@ void drawStatusBar(bool showBattery) {
     const int right = tftWidth - left;
     const int textY = 16;
     tft.fillRect(left, 9, right - left - (showBattery ? 0 : CLOSE_BTN_W), 22, bruceConfig.bgColor);
-    setTftDisplay(left, textY, 0xa598, FP, bruceConfig.bgColor);
+    setTftDisplay(left, textY, SparkUI::current().menu ? SparkUI::menu().secondary : 0xa598, FP, bruceConfig.bgColor);
     if (clock_set) {
         updateTimeStr(ultraLocal(_rtc.getTimeStruct()));
         tft.print(String(timeStr).substring(0, 5));
@@ -2376,7 +2395,7 @@ void printTitle(const String &title) {
 #ifdef ULTRA_ROUNDED_UI
     GuitionCanvasGuard frame;
     tft.fillRect(48,34,tftWidth-96,29,bruceConfig.bgColor);
-    ultraText(title,tftWidth/2,48,tftWidth-116,tileMint,bruceConfig.bgColor);
+    ultraText(title,tftWidth/2,48,tftWidth-116,SparkUI::menu().accent,bruceConfig.bgColor);
     setTftDisplay(36,68,TFT_WHITE,FP,bruceConfig.bgColor);
     return;
 #endif
@@ -2400,7 +2419,7 @@ void printTitle(const String &title) {
 void printSubtitle(const String &subtitle, bool withLine) {
 #ifdef ULTRA_ROUNDED_UI
     ultraText(subtitle,tftWidth/2,80,tftWidth-84,TFT_WHITE,bruceConfig.bgColor);
-    if(withLine) tft.drawFastHLine(44,96,tftWidth-88,tileGreen);
+    if(withLine) tft.drawFastHLine(44,96,tftWidth-88,SparkUI::menu().active);
     setTftDisplay(36,withLine?103:95,TFT_WHITE,FP,bruceConfig.bgColor);
     return;
 #endif
@@ -2422,8 +2441,8 @@ void printSubtitle(const String &subtitle, bool withLine) {
 
 void printFootnote(const String &text) {
 #ifdef ULTRA_ROUNDED_UI
-    tft.fillRoundRect(52,tftHeight-44,tftWidth-104,32,14,tileDark);
-    ultraText(text,tftWidth/2,tftHeight-28,tftWidth-124,TFT_WHITE,tileDark);
+    tft.fillRoundRect(52,tftHeight-44,tftWidth-104,32,14,SparkUI::menu().surface);
+    ultraText(text,tftWidth/2,tftHeight-28,tftWidth-124,TFT_WHITE,SparkUI::menu().surface);
     return;
 #endif
     tft.setTextSize(FP);
@@ -2432,8 +2451,8 @@ void printFootnote(const String &text) {
 
 void printCenterFootnote(const String &text) {
 #ifdef ULTRA_ROUNDED_UI
-    tft.fillRoundRect(52,tftHeight-44,tftWidth-104,32,14,tileDark);
-    ultraText(text,tftWidth/2,tftHeight-28,tftWidth-124,TFT_WHITE,tileDark);
+    tft.fillRoundRect(52,tftHeight-44,tftWidth-104,32,14,SparkUI::menu().surface);
+    ultraText(text,tftWidth/2,tftHeight-28,tftWidth-124,TFT_WHITE,SparkUI::menu().surface);
     return;
 #endif
     tft.fillRect(

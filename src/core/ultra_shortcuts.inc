@@ -1,6 +1,7 @@
 // Persist stable names, never a pointer or the current position of a module.
 // The first six grid positions are the user's favourites. The full list follows.
 extern volatile bool ultraOnFace, ultraPullDown;
+extern void ultraUsbDrive();
 namespace Shortcuts {
 static bool enabled(const String &name){
     if(name=="Clock" || name=="Watch") return false;
@@ -70,6 +71,7 @@ static void quick(){
         rows[4].label="Auszeit: "+(bruceConfig.dimmerSet?String(bruceConfig.dimmerSet)+" s":String("Aus"));
         int battery=getBattery();
         rows.emplace_back("Akku: "+(battery>=0 && battery<=100?String(battery)+" %":String("--")),Energy::screen);
+        rows.emplace_back("USB-Laufwerk",[](){ultraUsbDrive();});
         ultraChildBack=false;
         index=loopOptions(rows,MENU_TYPE_SUBMENU,"Schnellzugriff",index);
         if(index<0)break;

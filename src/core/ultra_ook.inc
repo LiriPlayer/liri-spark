@@ -4,7 +4,7 @@
 static SPIClass *meterBus=nullptr;   // set by withRadio for the direct RSSI path
 static bool ultraOokSlow=false;      // diagnostic fallback: read RSSI through RadioLib
 namespace Pulse {
-constexpr uint32_t windowUs=2000000, maxSamples=300000, minSamples=37500, maxSegs=4096;
+constexpr uint32_t windowUs=2000000, maxSamples=400000, minSamples=37500, maxSegs=4096;
 // One PSRAM block for samples, segments and the analysis. Freed when the panel closes.
 struct Store {
     void *block=nullptr;
@@ -31,6 +31,8 @@ struct Store {
 struct Run {
     uint32_t n=0,windowUs=0,number=0;
     bool overflow=false,aborted=false,slow=false,have=false,saved=false;
+    bool timeout=false,triggered=false;   // liri18-trig
+    uint32_t waitedMs=0;
     UltraOok::Decode dec;
 };
 // Timed loop. BUSY is polled before every read; a timeout or a chip outside RX stores raw=0.
@@ -41,6 +43,9 @@ static void capture(Module &mod,Store &st,Run &run){
     const SPISettings fast(8000000,MSBFIRST,SPI_MODE0);
     uint8_t tx[3]={RADIOLIB_SX126X_CMD_GET_RSSI_INST,0,0},rx[3];
     feedLoopWDT();
+    const UBaseType_t prio=uxTaskPriorityGet(nullptr);
+    if(prio<2)vTaskPrioritySet(nullptr,2);
+    Serial.printf("[OOK] task prio=%u->%u core=%d\n",unsigned(prio),unsigned(uxTaskPriorityGet(nullptr)),xPortGetCoreID());
     const int64_t t0=esp_timer_get_time();
     uint32_t n=0,now=0;
     run.overflow=run.aborted=false;
@@ -66,8 +71,60 @@ static void capture(Module &mod,Store &st,Run &run){
         }
         st.t[n]=now;st.raw[n]=v;++n;
     }
+    if(prio<2)vTaskPrioritySet(nullptr,prio);
     feedLoopWDT();
     run.n=n;run.windowUs=now<windowUs?now:windowUs;
+}
+// liri18-trig · «Auf Impuls»: same direct read as capture(), into a ring buffer until a pulse
+// (UltraOokTrig) plus 2 s, at most 10 min. Back/stop aborts. Nothing is drawn while it runs.
+static void captureWait(Module &mod,Store &st,Run &run,uint32_t limitUs){
+    const int cs=bruceConfigPins.LoRa_bus.cs,busy=getLoraBusyPin();
+    SPIClass *bus=meterBus;
+    const bool slow=run.slow || !bus;
+    const SPISettings fast(8000000,MSBFIRST,SPI_MODE0);
+    uint8_t tx[3]={RADIOLIB_SX126X_CMD_GET_RSSI_INST,0,0},rx[3];
+    static UltraOokTrig::Ring ring;
+    ring.init(st.t,st.raw,st.cap);
+    feedLoopWDT();
+    const UBaseType_t prio=uxTaskPriorityGet(nullptr);
+    if(prio<2)vTaskPrioritySet(nullptr,2);
+    Serial.printf("[OOK] wait start cap=%lu limit=%lus\n",(unsigned long)st.cap,(unsigned long)(limitUs/1000000));
+    const int64_t t0=esp_timer_get_time();
+    uint32_t now=0,count=0;
+    bool done=false;
+    run.overflow=run.aborted=run.timeout=false;
+    while(!done){
+        now=uint32_t(esp_timer_get_time()-t0);
+        if(!ring.fired && now>=limitUs){run.timeout=true;break;}
+        if(!(++count&1023) && (ultraStopping() || EscPress || returnToMenu)){run.aborted=true;break;}
+        uint8_t v=0;
+        if(slow){
+            if(mod.SPIreadStream(RADIOLIB_SX126X_CMD_GET_RSSI_INST,&v,1)!=RADIOLIB_ERR_NONE)v=0;
+        }else{
+            int spin=0;
+            while(gpio_get_level(gpio_num_t(busy)) && ++spin<4000){}
+            if(spin<4000){
+                bus->beginTransaction(fast);
+                gpio_set_level(gpio_num_t(cs),0);
+                bus->transferBytes(tx,rx,3);
+                gpio_set_level(gpio_num_t(cs),1);
+                bus->endTransaction();
+                if(((rx[1]>>4)&7)==5)v=rx[2];
+            }
+        }
+        done=ring.push(now,v);
+    }
+    if(prio<2)vTaskPrioritySet(nullptr,prio);
+    feedLoopWDT();
+    run.overflow=ring.overflow;
+    run.waitedMs=ring.fired?ring.trigT/1000:0;
+    const uint32_t trigAbs=ring.trigT;
+    run.n=ring.linearize(run.windowUs);
+    run.triggered=ring.fired;
+    Serial.printf("[OOK] wait %s at=%lums floor=%d thr=%d n=%lu win=%lums pre=%lums ovf=%d\n",
+        ring.fired?"trigger":run.aborted?"abort":"timeout",(unsigned long)(ring.fired?trigAbs/1000:now/1000),
+        UltraOok::dbmTenths(ring.floorL)/10,UltraOok::dbmTenths(ring.thr)/10,(unsigned long)run.n,
+        (unsigned long)(run.windowUs/1000),(unsigned long)(ring.trigT/1000),int(run.overflow));
 }
 static void report(const Store &st,const Run &run){
     const auto &r=*st.res;const auto &tm=r.tm;const auto &d=run.dec;
@@ -95,6 +152,47 @@ static void report(const Store &st,const Run &run){
         }
 }
 // Temporary file, full read-back and byte compare, then rename. Never overwrites a file.
+// Temporary file, full read-back compare, then rename. Never overwrites a file.
+static bool writeChecked(const char *dst,const char *tmp,const uint8_t *buf,size_t size){
+    if(SD.exists(dst) || SD.exists(tmp))return false;
+    File f=SD.open(tmp,FILE_WRITE);
+    bool ok=f && f.write(buf,size)==size;
+    if(f)f.close();
+    File back=SD.open(tmp,FILE_READ);
+    ok=ok && back && back.size()==size;
+    uint8_t chunk[256];
+    for(size_t i=0;ok && i<size;i+=sizeof(chunk)){
+        const size_t k=size-i<sizeof(chunk)?size-i:sizeof(chunk);
+        ok=back.read(chunk,k)==k && !memcmp(chunk,buf+i,k);
+    }
+    if(back)back.close();
+    if(!ok || ultraStopping() || SD.exists(dst) || !SD.rename(tmp,dst)){SD.remove(tmp);return false;}
+    return true;
+}
+// liri22: .sub text from the analysed pulses. Same checks as Datei öffnen → Senden (inspect, and
+// build only for the log: outside 868.05–868.55 MHz the file is still kept for other devices).
+struct SubText {
+    char *txt=nullptr;int32_t *seg=nullptr;size_t len=0;
+    UltraOokSub::Info info;const char *sendable=nullptr;
+    ~SubText(){free(txt);free(seg);}
+};
+static const char *makeSub(const Store &st,int khz,SubText &o){
+    const uint32_t n=st.res->count;
+    const size_t cap=UltraOokSub::room(n);
+    o.txt=static_cast<char*>(heap_caps_malloc(cap,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    o.seg=static_cast<int32_t*>(heap_caps_malloc((n+1)*sizeof(int32_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    if(!o.txt || !o.seg)return "Kein RAM frei";
+    if(const char *e=UltraOokSub::convert(st.res->seg,n,uint32_t(khz)*1000,o.txt,cap,o.info))return e;
+    ::UltraSub::Summary meta;
+    if(const char *e=::UltraSub::inspect(reinterpret_cast<const uint8_t*>(o.txt),o.info.len,meta))return e;
+    ::UltraSubRaw::Plan plan;plan.seg=o.seg;plan.cap=n+1;
+    o.sendable=::UltraSubRaw::build(reinterpret_cast<const uint8_t*>(o.txt),o.info.len,meta,plan);
+    o.len=o.info.len;
+    return nullptr;
+}
+static char lastSub[112]={};   // liri23: full path of the last .sub written by save()
+// liri22: saves "<MHz>_<HHMM>.ook" and, with complete pulses, the sendable ".sub" with the same
+// name into /SubGHz/Aufnahmen/<NNN TT.MM>/. name gets the base name for the screen.
 static const char *save(const Store &st,const Run &run,int khz,char *name,size_t room){
     using namespace UltraOok;
     if(!sdcardMounted)return "Nur RAM: SD fehlt";
@@ -106,34 +204,24 @@ static const char *save(const Store &st,const Run &run,int khz,char *name,size_t
     struct Free {uint8_t *p;~Free(){free(p);}} release{buf};
     Parsed check;
     if(encode(*st.res,run.dec,m,buf)!=size || parse(buf,size,check)!=FileOk)return "Formatfehler";
-    if(SD.totalBytes()<=SD.usedBytes()+size+65536ULL)return "SD voll";
-    if(!makeFolder("/SubGHz") || !makeFolder("/SubGHz/OOK"))return "SD Ordner fehlt";
-    char path[48]={},tmp[48]={};
-    for(int i=1;i<10000 && !path[0];i++){
-        snprintf(tmp,sizeof(tmp),"/SubGHz/OOK/%s_%04d.ook",MHz(khz,'.').text,i);
-        char part[48];snprintf(part,sizeof(part),"/SubGHz/OOK/%s_%04d.tmp",MHz(khz,'.').text,i);
-        if(!SD.exists(tmp) && !SD.exists(part)){memcpy(path,tmp,sizeof(path));memcpy(tmp,part,sizeof(tmp));}
-    }
-    if(!path[0])return "SD voll";
-    File f=SD.open(tmp,FILE_WRITE);
-    bool ok=f && f.write(buf,size)==size;
-    if(f)f.close();
-    File back=SD.open(tmp,FILE_READ);
-    ok=ok && back && back.size()==size;
-    uint8_t chunk[256];
-    for(uint32_t i=0;ok && i<size;i+=sizeof(chunk)){
-        const uint32_t k=size-i<sizeof(chunk)?size-i:sizeof(chunk);
-        ok=back.read(chunk,k)==k && !memcmp(chunk,buf+i,k);
-    }
-    if(back)back.close();
-    if(!ok || ultraStopping() || SD.exists(path) || !SD.rename(tmp,path)){
-        SD.remove(tmp);
+    SubText sub;
+    const char *subErr=makeSub(st,khz,sub);
+    if(SD.totalBytes()<=SD.usedBytes()+size+sub.len+65536ULL)return "SD voll";
+    tm date;
+    const bool clock=recClock(date);
+    char folder[64],base[96];
+    if(const char *e=recFolder(folder,sizeof(folder),date,clock))return e;
+    static const char *const exts[]={".ook",".sub"};
+    if(const char *e=recBase(base,sizeof(base),folder,khz,date,clock,exts,2))return e;
+    char path[112],tmp[112];
+    snprintf(path,sizeof(path),"%s.ook",base);snprintf(tmp,sizeof(tmp),"%s.ooktmp",base);
+    if(!writeChecked(path,tmp,buf,size)){
         Serial.printf("[OOK] save failed %s\n",path);
         return "SD Schreibfehler";
     }
     // Read the final file again, parse it and compare it with the sequence still in RAM.
     File done=SD.open(path,FILE_READ);
-    ok=done && done.size()==size && done.read(buf,size)==size;
+    bool ok=done && done.size()==size && done.read(buf,size)==size;
     if(done)done.close();
     Parsed o;
     const uint32_t want=st.res->count<maxFileSegs?st.res->count:maxFileSegs;
@@ -145,7 +233,23 @@ static const char *save(const Store &st,const Run &run,int khz,char *name,size_t
     }
     if(!ok){Serial.printf("[OOK] verify failed %s\n",path);return "SD prüfen";}
     Serial.printf("[OOK] saved %s bytes=%lu crc=%08lX verified=1\n",path,(unsigned long)size,(unsigned long)get32(buf+size-4));
-    snprintf(name,room,"%s",strrchr(path,'/')+1);
+    const char *leaf=strrchr(base,'/');leaf=leaf?leaf+1:base;
+    if(subErr){
+        Serial.printf("[OOK] sub skipped %s error=%s\n",base,subErr);
+        snprintf(name,room,"Nur .ook: %s",subErr);
+        return nullptr;
+    }
+    snprintf(path,sizeof(path),"%s.sub",base);snprintf(tmp,sizeof(tmp),"%s.subtmp",base);
+    if(!writeChecked(path,tmp,reinterpret_cast<const uint8_t*>(sub.txt),sub.len)){
+        Serial.printf("[OOK] sub save failed %s\n",path);
+        snprintf(name,room,"Nur .ook: SD Fehler");
+        return nullptr;
+    }
+    Serial.printf("[OOK] sub saved %s pulses=%lu of=%lu parts=%lu bytes=%u send=%s\n",path,
+        (unsigned long)sub.info.pulses,(unsigned long)sub.info.total,(unsigned long)sub.info.parts,unsigned(sub.len),
+        sub.sendable?sub.sendable:"ok");
+    snprintf(name,room,"%s",leaf);
+    snprintf(lastSub,sizeof(lastSub),"%s",path);
     return nullptr;
 }
 static void msText(char *buf,size_t n,const char *pre,uint32_t us,const char *post){
@@ -159,10 +263,12 @@ static int screen(const TuneGrid &g,int khz,const Store &st,const Run &run,const
     if(!run.have){
         g.text(0,"GFSK 156 kHz, Intern",muted);
         if(g.button(3,0,1,ultraOokSlow?"Messweg RadioLib":"Messweg direkt"))return 2;
-        g.text(1,"2 s messen, nur Empfang",muted);
+        g.text(1,"2 s, Warten (1x) oder Dauer",muted);
         if(!note)g.text(2,"Eigenen Sender jetzt auslösen",muted);
         if(note)g.text(2,note,noteOk?mint:orange);
-        if(g.button(4,0,1,"Messen",true))return 0;
+        if(g.button(4,0,3,"Messen 2 s",true))return 0;
+        if(g.button(4,1,3,"Auf Impuls",true))return 3;
+        if(g.button(4,2,3,"Dauer",true))return 4;
     }else{
         const auto &r=*st.res;const auto &tm=r.tm;
         snprintf(buf,sizeof(buf),"%lu,%lu k/s   ",(unsigned long)(tm.rateHz/1000),(unsigned long)(tm.rateHz%1000/100));
@@ -183,10 +289,12 @@ static int screen(const TuneGrid &g,int khz,const Store &st,const Run &run,const
                      (unsigned long)tm.errors,(unsigned long)tm.gaps);
             g.text(3,line,orange);
         }
-        if(g.button(4,0,2,"Neu",true))return 0;
-        if(g.button(4,1,2,run.saved?"Gespeichert":"Speichern",!run.saved))return 1;
+        if(g.button(4,0,3,"2 s",true))return 0;
+        if(g.button(4,1,3,"Warten",true))return 3;
+        if(g.button(4,2,3,run.saved?"Gespeichert":"Speichern",!run.saved))return 1;
     }
-    if(g.button(5,0,1,"Zurück"))return 99;
+    if(run.have){if(g.button(5,0,2,"Dauer"))return 4;}
+    if(g.button(5,run.have?1:0,run.have?2:1,"Zurück"))return 99;
     return -1;
 }
 // Returns an error text or nullptr. usb is forced back to the internal antenna.
@@ -230,12 +338,80 @@ static const char *panel(Module &mod,SX1262 &radio,int khz,bool &usb){
             ultraToolStatus("Impulse");
             capture(mod,st,run);
             if(run.aborted && EscPress){meterInput();}
+            lastInput=millis();
             UltraOok::detect(st.t,st.raw,run.n,run.windowUs,*st.res);
             run.dec=UltraOok::decode(*st.res);
             run.have=true;
             report(st,run);
             ultraToolStatus(MHz(khz).text);
             forgetTaps();
+        }else if(action==3){
+            // liri18-trig: wait for a pulse (max. 10 min), keep 0.3 s before and 2 s after it.
+            if(!st.block && !st.alloc()){note="Kein RAM frei";noteOk=false;dirty=true;continue;}
+            run=Run{};run.number=++runs;run.slow=ultraOokSlow;note=nullptr;
+            {
+                GuitionCanvasGuard frame;
+                tft.fillScreen(0);
+                draw.text(0,"Warte auf Impuls ...",mint);
+                draw.text(1,"max. 10 min, nur Empfang",muted);
+                draw.text(2,"Eigenen Sender jetzt auslösen",white);
+                draw.text(3,"Zurück = Abbruch",muted);
+            }
+            ultraToolStatus("Warten");
+            captureWait(mod,st,run,UltraOokTrig::maxWaitUs);
+            if(run.aborted && EscPress){meterInput();}
+            lastInput=millis();
+            ultraToolStatus(MHz(khz).text);
+            forgetTaps();
+            if(!run.triggered){
+                run.have=false;
+                note=run.timeout?"Kein Impuls in 10 min":"Warten abgebrochen";noteOk=false;
+            }else{
+                UltraOok::detect(st.t,st.raw,run.n,run.windowUs,*st.res);
+                run.dec=UltraOok::decode(*st.res);
+                run.have=true;
+                report(st,run);
+            }
+        }else if(action==4){
+            // liri22 · Dauer: wait, save every signal as .ook + .sub, wait again. Ends with Zurück,
+            // 10 min without a signal or an SD error. Receive only.
+            if(!st.block && !st.alloc()){note="Kein RAM frei";noteOk=false;dirty=true;continue;}
+            uint32_t count=0;const char *err=nullptr;
+            char last[40]={};
+            while(!ultraStopping() && !returnToMenu){
+                run=Run{};run.number=++runs;run.slow=ultraOokSlow;
+                {
+                    GuitionCanvasGuard frame;
+                    tft.fillScreen(0);
+                    char line[48];snprintf(line,sizeof(line),"Dauer: %lu gespeichert",(unsigned long)count);
+                    draw.text(-1,line,mint);
+                    draw.text(0,"Warte auf Signal ...",white);
+                    draw.text(1,last[0]?last:"jedes Signal = .sub",last[0]?mint:muted);
+                    draw.text(2,"max. 10 min Ruhe, nur Empfang",muted);
+                    draw.text(3,"Zurück = Ende",muted);
+                }
+                ultraToolStatus("Dauer");
+                captureWait(mod,st,run,UltraOokTrig::maxWaitUs);
+                if(!run.triggered)break;
+                UltraOok::detect(st.t,st.raw,run.n,run.windowUs,*st.res);
+                run.dec=UltraOok::decode(*st.res);
+                run.have=true;
+                report(st,run);
+                err=save(st,run,khz,saved,sizeof(saved));
+                if(err)break;
+                run.saved=true;++count;
+                snprintf(last,sizeof(last),"%s",saved);
+            }
+            if(run.aborted && EscPress){meterInput();}
+            Serial.printf("[OOK] dauer end count=%lu reason=%s\n",(unsigned long)count,
+                err?err:run.timeout?"timeout":run.aborted?"abort":"stop");
+            lastInput=millis();
+            ultraToolStatus(MHz(khz).text);
+            forgetTaps();
+            static char sum[48];
+            if(err){snprintf(sum,sizeof(sum),"%lu gesp., Fehler: %s",(unsigned long)count,err);noteOk=false;}
+            else{snprintf(sum,sizeof(sum),"Dauer: %lu gespeichert",(unsigned long)count);noteOk=count>0;}
+            note=sum;
         }else if(action==2){
             ultraOokSlow=!ultraOokSlow;
             Serial.printf("[OOK] path=%s\n",ultraOokSlow?"radiolib":"direct");
@@ -250,3 +426,4 @@ static const char *panel(Module &mod,SX1262 &radio,int khz,bool &usb){
     return nullptr;
 }
 } // namespace Pulse
+#include "ultra_live_ook.inc"   // liri23

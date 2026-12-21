@@ -62,6 +62,7 @@ void getBrightness() {
 **  get/set rotation value
 **********************************************************************/
 #if __has_include(<ultra_ui.h>)
+#include "ultra_theme.h"
 static void ultraRotate(int r) {
     inputLock();
     {
@@ -86,8 +87,8 @@ static bool ultraConfirmRotation() {
     {
         GuitionCanvasGuard frame;
         ultraText("So behalten?", cx, cy-78, 300, TFT_WHITE, TFT_BLACK);
-        tft.fillRoundRect(cx-115, cy-32, 230, 64, 26, 0x7739);
-        ultraText("Bestätigen", cx, cy, 210, TFT_BLACK, 0x7739);
+        tft.fillRoundRect(cx-115, cy-32, 230, 64, 26, SparkUI::menu().accent);
+        ultraText("Bestätigen", cx, cy, 210, TFT_BLACK, SparkUI::menu().accent);
     }
     const uint32_t start = millis();
     int last = 0;
@@ -98,7 +99,7 @@ static bool ultraConfirmRotation() {
         if (left != last) {
             GuitionCanvasGuard frame;
             tft.fillRect(cx-150, cy+56, 300, 40, TFT_BLACK);
-            ultraText("Zurück in " + String(left) + " s", cx, cy+76, 300, 0xfcaa, TFT_BLACK);
+            ultraText("Zurück in " + String(left) + " s", cx, cy+76, 300, SparkUI::menu().focus, TFT_BLACK);
             last = left;
         }
         inputLock();
@@ -246,13 +247,13 @@ void setBrightnessMenu() {
 #if __has_include(<ultra_ui.h>)
             {
                 GuitionCanvasGuard frame;
-                tft.fillRoundRect(boxX,trackY-82,contentWidth,180,24,0x10e5);
-                ultraText(String(val)+" %",tftWidth/2,trackY-40,contentWidth-40,TFT_WHITE,0x10e5);
+                tft.fillRoundRect(boxX,trackY-82,contentWidth,180,24,SparkUI::menu().surface);
+                ultraText(String(val)+" %",tftWidth/2,trackY-40,contentWidth-40,TFT_WHITE,SparkUI::menu().surface);
                 int end=trackX+(val*trackW)/100;
-                tft.fillRoundRect(trackX,trackY,trackW,sliderH,8,0x39e9);
-                if(end-trackX>16) tft.fillRoundRect(trackX,trackY,end-trackX,sliderH,8,0x7739);
-                tft.fillCircle(end,trackY+8,16,0xfcaa);
-                ultraText("OK zum Speichern",tftWidth/2,trackY+56,contentWidth-32,0x7739,0x10e5);
+                tft.fillRoundRect(trackX,trackY,trackW,sliderH,8,SparkUI::menu().edge);
+                if(end-trackX>16) tft.fillRoundRect(trackX,trackY,end-trackX,sliderH,8,SparkUI::menu().accent);
+                tft.fillCircle(end,trackY+8,16,SparkUI::menu().focus);
+                ultraText("OK zum Speichern",tftWidth/2,trackY+56,contentWidth-32,SparkUI::menu().accent,SparkUI::menu().surface);
             }
 #else
             if (first_draw) {

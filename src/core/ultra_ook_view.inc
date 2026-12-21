@@ -1,6 +1,8 @@
 // liri10 · Sub-GHz → Datei öffnen → *.ook: read-only viewer for saved pulse sequences (LSOK v1).
 // Included inside namespace UltraMeter by ultra_sub.inc. Reads the file once, never writes, renames
 // or deletes it and never hands anything to a transmit path.
+// liri18-ooksub: "Als .sub" writes a new RAW .sub next to it (ultra_ook_sub.h); sending stays in
+// Datei öffnen → Senden with its own checks. The .ook itself is never changed.
 namespace OokView {
 using namespace UltraOokView;
 
@@ -9,6 +11,8 @@ struct Loaded {
     Seg *work=nullptr;                 // PSRAM, maxFileSegs entries
     char name[40]={};
     const char *error=nullptr;         // set when the file must not be shown
+    char note[48]={};                  // result of "Als .sub"
+    bool noteOk=false,saved=false;
     ~Loaded(){free(work);}
 };
 // Size check before any allocation; the file buffer is freed right after the check.
@@ -76,10 +80,12 @@ static int screen(const TuneGrid &g,const Loaded &v,uint32_t first){
         else if(o.meta.flags&2)snprintf(buf,sizeof(buf),"Unvollständig: Abbruch");
         else if(o.meta.flags&1)snprintf(buf,sizeof(buf),"Unvollständig: Puffer voll");
         else if(o.meta.flags&4)snprintf(buf,sizeof(buf),"Unvollständig: Liste voll");
-        else snprintf(buf,sizeof(buf),"Datei geprüft, nur Ansicht");
-        g.text(4,buf,(!r.same || r.incomplete())?orange:muted);
-        if(g.button(5,0,2,"Liste",n>0))return n?1:-1;
-        if(g.button(5,1,2,"Zurück"))return 99;
+        else snprintf(buf,sizeof(buf),"Datei geprüft");
+        if(v.note[0])g.text(4,v.note,v.noteOk?mint:orange);
+        else g.text(4,buf,(!r.same || r.incomplete())?orange:muted);
+        if(g.button(5,0,3,"Liste",n>0))return n?1:-1;
+        if(g.button(5,1,3,"Als .sub",!v.saved))return v.saved?-1:6;
+        if(g.button(5,2,3,"Zurück"))return 99;
         return -1;
     }
     const int k=perPage(g);
@@ -97,6 +103,61 @@ static int screen(const TuneGrid &g,const Loaded &v,uint32_t first){
     if(g.button(5,0,2,"Übersicht"))return 0;
     if(g.button(5,1,2,"Zurück"))return 99;
     return -1;
+}
+
+// liri18-ooksub · .ook → RAW .sub in the same folder. Only complete pulses; the result must pass the
+// same checks as Datei öffnen → Senden (UltraSub::inspect + UltraSubRaw::build), else nothing is
+// written. Temporary file, full read-back compare, then rename. Never overwrites a file.
+static void saveSub(const String &path,Loaded &v){
+    auto fail=[&](const char *e){snprintf(v.note,sizeof(v.note),"Nicht gespeichert: %s",e);v.noteOk=false;
+                                 Serial.printf("[OOK] sub %s error=%s\n",v.name,e);};
+    if(v.error || v.saved)return;
+    if(!sdcardMounted)return fail("SD fehlt");
+    const uint32_t n=v.r.o.count;
+    const size_t cap=UltraOokSub::room(n);
+    char *txt=static_cast<char*>(heap_caps_malloc(cap,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    int32_t *seg=static_cast<int32_t*>(heap_caps_malloc((n+1)*sizeof(int32_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    struct Free {void *a,*b;~Free(){free(a);free(b);}} release{txt,seg};
+    if(!txt || !seg)return fail("Kein RAM frei");
+    UltraOokSub::Info info;
+    const char *e=UltraOokSub::convert(v.work,n,v.r.o.meta.freqHz,txt,cap,info);
+    if(e)return fail(e);
+    ::UltraSub::Summary meta;
+    e=::UltraSub::inspect(reinterpret_cast<const uint8_t*>(txt),info.len,meta);
+    ::UltraSubRaw::Plan plan;plan.seg=seg;plan.cap=n+1;
+    if(!e)e=::UltraSubRaw::build(reinterpret_cast<const uint8_t*>(txt),info.len,meta,plan);
+    if(e)return fail(e);
+    if(SD.totalBytes()<=SD.usedBytes()+info.len+65536ULL)return fail("SD voll");
+    const String base=path.substring(0,path.lastIndexOf('.'));
+    char dst[128]={},tmp[128]={};
+    for(int i=1;i<100 && !dst[0];i++){
+        char name[128],part[128];
+        if(i==1){snprintf(name,sizeof(name),"%s.sub",base.c_str());snprintf(part,sizeof(part),"%s.subtmp",base.c_str());}
+        else{snprintf(name,sizeof(name),"%s_%d.sub",base.c_str(),i);snprintf(part,sizeof(part),"%s_%d.subtmp",base.c_str(),i);}
+        if(!SD.exists(name) && !SD.exists(part)){memcpy(dst,name,sizeof(dst));memcpy(tmp,part,sizeof(tmp));}
+    }
+    if(!dst[0])return fail("kein freier Name");
+    File f=SD.open(tmp,FILE_WRITE);
+    bool ok=f && f.write(reinterpret_cast<const uint8_t*>(txt),info.len)==info.len;
+    if(f)f.close();
+    File back=SD.open(tmp,FILE_READ);
+    ok=ok && back && back.size()==info.len;
+    char chunk[256];
+    for(size_t i=0;ok && i<info.len;i+=sizeof(chunk)){
+        const size_t k=info.len-i<sizeof(chunk)?info.len-i:sizeof(chunk);
+        ok=back.read(reinterpret_cast<uint8_t*>(chunk),k)==k && !memcmp(chunk,txt+i,k);
+    }
+    if(back)back.close();
+    if(!ok || ultraStopping() || SD.exists(dst) || !SD.rename(tmp,dst)){
+        SD.remove(tmp);
+        return fail("SD Schreibfehler");
+    }
+    const char *leaf=strrchr(dst,'/');leaf=leaf?leaf+1:dst;
+    snprintf(v.note,sizeof(v.note),"%s: %s",info.parts>1?"Teil gespeichert":"Gespeichert",leaf);
+    v.noteOk=true;v.saved=true;
+    Serial.printf("[OOK] sub saved %s pulses=%lu of=%lu parts=%lu values=%u span=%lu bytes=%u\n",dst,
+        (unsigned long)info.pulses,(unsigned long)info.total,(unsigned long)info.parts,unsigned(plan.n),
+        (unsigned long)plan.spanUs,unsigned(info.len));
 }
 
 static void review(const String &path){
@@ -126,6 +187,7 @@ static void review(const String &path){
         const int a=screen({int(tftWidth)-68,(int(tftHeight)-80)/6,key,false},v,first);
         if(a==99)break;
         if(a<0)continue;
+        if(a==6){saveSub(path,v);dirty=true;continue;}
         const uint32_t last=n?(n-1)/k*k:0;
         if(a==1)first=0;
         else if(a==0)first=UINT32_MAX;

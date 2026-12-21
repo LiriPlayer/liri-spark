@@ -1,19 +1,23 @@
 #include "ultra_glyphs.inc"
-static const Glyph &glyph(char c,bool big) {
+#include "ultra_spark_font.inc"
+static const Glyph &glyph(char c,bool big,bool spark=false) {
+    const char *alphabet=spark?SparkFont::alphabet:Watch::alphabet;
+    const Glyph *glyphs=spark?SparkFont::glyphs:Watch::glyphs;
     const char *p=strchr(alphabet+(big?0:11),(unsigned char)c);
     return glyphs[p?p-alphabet:11];
 }
 // Blend edges against the actual surface. Low contrast glyphs get a thin outline.
-static void label(const char *s,int cx,int baseline,uint16_t color,uint16_t bg,
-                  bool big=false,uint16_t dots=0,int scale=1) {
+static void paintLabel(const char *s,int cx,int baseline,uint16_t color,uint16_t bg,
+                  bool big,uint16_t dots,int scale,bool spark) {
+    const auto *runs=spark?SparkFont::runs:Watch::runs;
     using namespace DialColors;
     int width=0;
-    for(auto p=s;*p;p++) width+=glyph(*p,big).advance;
+    for(auto p=s;*p;p++) width+=glyph(*p,big,spark).advance;
     auto *canvas=tft.native();
     for(int pass=0;pass<2;pass++){
         int x=-width/2;
         for(auto p=s;*p;p++){
-            const Glyph &g=glyph(*p,big);
+            const Glyph &g=glyph(*p,big,spark);
             const uint16_t ink=big && *p==':'?dots:color;
             const uint16_t surface=legibleBase(ink,bg);
             const int origin=cx+x/scale;
@@ -41,6 +45,16 @@ static void label(const char *s,int cx,int baseline,uint16_t color,uint16_t bg,
         }
     }
 }
+// Keep the original font for the dimmed clock, palette preview and radio tools.
+static void label(const char *s,int x,int baseline,uint16_t ink,uint16_t bg,
+                  bool big=false,uint16_t dots=0,int scale=1) {
+    paintLabel(s,x,baseline,ink,bg,big,dots,scale,false);
+}
+static int sparkWidth(const char *s) {
+    int w=0;
+    while(*s)w+=glyph(*s++,false,true).advance;
+    return w;
+}
 static char dialLine[64]="";
 static volatile bool dialPending=false;
 static bool menuHit(int x,int y){
@@ -60,54 +74,103 @@ static void dial(const tm &now,bool quiet,const char *tool=nullptr,const char *s
     snprintf(day,sizeof(day),"%s \267 %d. %s%s",days[(unsigned)now.tm_wday<7?now.tm_wday:0],now.tm_mday,
              months[(unsigned)now.tm_mon<12?now.tm_mon:0],bruceConfig.clock24hr?"":now.tm_hour<12?" AM":" PM");
     const int battery=quiet?0:getBattery();
+    // P2: picture background (decoded once, outside the display lock). The
+    // dimmed clock always stays black.
+    const bool pic=!quiet && ::ultraPicFaceReady();
     GuitionCanvasGuard frame;
     using namespace DialColors;
-    const auto &c=current;
-    const uint16_t bg=quiet?black:c.get(Background);
+    const auto &design=SparkUI::current();
+    const auto &c=design.dial;
+    const auto &p=SparkUI::dial();
+    const bool themed=design.theme!=SparkUI::Classic;
+    const uint16_t bg=quiet||pic?black:c.get(Background);
+    // On a picture every text gets its contrast outline as shadow.
+    auto under=[&](uint16_t ink){return pic?ink:bg;};
+    const uint16_t action=p.accent;
     const uint16_t digits=c.get(Digits), dots=c.get(Colon), power=c.get(Charge);
-    tft.fillScreen(bg);
+    if(pic) ::ultraPicFaceDraw(w,h);
+    else tft.fillScreen(bg);
     tft.setTextDatum(TL_DATUM);
-    if(!quiet && faceStyle==1){
-        const uint16_t rail=legibleBase(digits,bg);
-        if(rail!=bg)tft.fillRoundRect(cx-155,cy+7,310,21,7,rail);
-        for(int i=0;i<60;i++){
-            int height=i%5?6:13;
-            tft.fillRoundRect(cx-149+i*5,cy+24-height,3,height,1,i<=now.tm_min?digits:blend(digits,rail,2));
+    if(quiet) {
+        label(clock,cx,cy+24,digits,under(digits),true,dots);
+        label(day,cx,cy+87,c.get(DateInk),under(c.get(DateInk)));
+    } else {
+        // Reserve upper right for the mascot. Keep 12 h suffix on the first row.
+        const auto dateInk=c.get(DateInk);
+        const int dateX=cx-(w>h?156:164);
+        char weekday[12];
+        snprintf(weekday,sizeof(weekday),"%s%s",days[(unsigned)now.tm_wday<7?now.tm_wday:0],
+                 bruceConfig.clock24hr?"":now.tm_hour<12?" AM":" PM");
+        snprintf(day,sizeof(day),"%d. %s",now.tm_mday,months[(unsigned)now.tm_mon<12?now.tm_mon:0]);
+        auto small=[&](const char *str,int x,int base,uint16_t ink) {
+            paintLabel(str,x+sparkWidth(str)/2,base,ink,under(ink),false,0,1,true);
+        };
+        const int dateY=h>w?cy-169:cy-145;
+        small(weekday,dateX,dateY,dateInk);
+        small(day,dateX,dateY+35,dateInk);
+        paintLabel(clock,cx,cy+12,digits,under(digits),true,dots,1,true);
+        if(design.minutes) {
+            const uint16_t rail=pic?contrast(digits):legibleBase(digits,bg);
+            if(rail!=bg || pic)tft.fillRoundRect(cx-155,cy+20,310,17,7,rail);
+            for(int i=0;i<60;i++) {
+                int height=i%5?5:10;
+                tft.fillRoundRect(cx-149+i*5,cy+33-height,3,height,1,i<=now.tm_min?digits:blend(digits,rail,2));
+            }
         }
-        label(clock,cx,cy-1,digits,bg,true,dots);
-    } else label(clock,cx,cy+(quiet?24:8),digits,bg,true,dots);
-    label(day,cx,cy+(quiet?87:-128),c.get(DateInk),bg);
-    if(!quiet) {
-        if(alarmMinute.load()>=0){
-            tft.fillCircle(cx+97,cy+58,14,legibleBase(orange,bg));
-            tft.drawCircle(cx+97,cy+58,10,orange);
-            tft.drawFastVLine(cx+97,cy+52,7,orange);
-            tft.drawFastHLine(cx+97,cy+58,6,orange);
-        }
-        tft.fillRoundRect(cx-73,cy+36,46,27,6,legibleBase(power,bg));
-        tft.drawRoundRect(cx-69,cy+40,34,19,4,power);
-        tft.fillRect(cx-34,cy+46,3,7,power);
-        if(battery>0) tft.fillRoundRect(cx-66,cy+43,28*min(battery,100)/100,13,2,power);
+        // Centre the complete row, including the optional alarm. 14 px after the terminal.
         snprintf(charge,sizeof(charge),"%d %%",battery);
-        label(charge,cx+26,cy+62,power,bg);
+        const bool alarmOn=alarmMinute.load()>=0;
+        const int textW=sparkWidth(charge),symbolW=38,gap=14;
+        const int left=cx-(symbolW+gap+textW+(alarmOn?42:0))/2;
+        const int mid=cy+(design.minutes?62:52);
+        const uint16_t base=themed?legibleBase(power,p.surface):(pic?contrast(power):legibleBase(power,bg));
+        if(themed) {
+            const int width=2*(cx-left)+32;
+            tft.fillRoundRect(left-16,mid-20,width,40,20,base);
+            tft.drawRoundRect(left-16,mid-20,width,40,20,p.edge);
+        }
+        tft.fillRoundRect(left-3,mid-13,44,26,6,base);
+        tft.drawRoundRect(left,mid-10,34,20,5,power);
+        tft.drawRoundRect(left+1,mid-9,32,18,4,power);
+        tft.fillRoundRect(left+35,mid-4,3,8,1,power);
+        if(battery>0) {
+            const int fill=max(1,26*min(battery,100)/100);
+            tft.fillRoundRect(left+4,mid-6,fill,12,min(2,fill/2),power);
+        }
+        if(themed)paintLabel(charge,left+symbolW+gap+textW/2,mid+10,power,base,false,0,1,true);
+        else small(charge,left+symbolW+gap,mid+10,power);
+        if(alarmOn) {
+            int ax=left+symbolW+gap+textW+30;
+            const uint16_t bell=themed?p.accent:orange;
+            tft.fillCircle(ax,mid,13,themed?legibleBase(bell,base):(pic?contrast(bell):legibleBase(bell,bg)));
+            tft.drawCircle(ax,mid,10,bell);
+            tft.drawFastVLine(ax,mid-6,7,bell);
+            tft.drawFastHLine(ax,mid,6,bell);
+        }
+
+        const uint16_t panel=themed?p.active:(pic && !tool?blend(action,black,1):sea);
+        const uint16_t rim=themed?p.edge:(pic?blend(action,black,3):action);
         if(tool){
             // Running session instead of the menu button: same tap area.
-            tft.fillRoundRect(cx-150,cy+92,300,66,33,sea);
-            if(legibleBase(sea,bg)!=bg)tft.drawRoundRect(cx-150,cy+92,300,66,33,mint);
+            tft.fillRoundRect(cx-150,cy+92,300,66,33,panel);
+            if(themed || legibleBase(panel,bg)!=bg)tft.drawRoundRect(cx-150,cy+92,300,66,33,rim);
             tft.fillCircle(cx-118,cy+125,8,orange);
             tft.setTextSize(2);
-            tft.setTextColor(mint,sea);
+            tft.setTextColor(action,panel);
             tft.drawString(String(tool).substring(0,18),cx-98,cy+103,1);
             tft.drawString(String(state?state:"").substring(0,18),cx-98,cy+129,1);
         } else {
-            tft.fillRoundRect(cx-111,cy+92,222,66,33,sea);
-            if(legibleBase(sea,bg)!=bg)tft.drawRoundRect(cx-111,cy+92,222,66,33,mint);
-            for(int i=0;i<4;i++) tft.fillRoundRect(cx-68+14*(i%2),cy+113+14*(i/2),10,10,3,mint);
-            label("Men\374",cx+22,cy+137,mint,sea);
+            // Exact same 222 x 66 hit area, less visual weight.
+            tft.fillRoundRect(cx-111,cy+92,222,66,33,panel);
+            tft.drawRoundRect(cx-111,cy+92,222,66,33,rim);
+            const int textW=sparkWidth("Men\374"),left=cx-(22+14+textW)/2;
+            for(int i=0;i<4;i++)tft.fillRoundRect(left+13*(i%2),cy+114+13*(i/2),9,9,3,action);
+            paintLabel("Men\374",left+36+textW/2,cy+135,action,panel,false,0,1,true);
         }
-    } else if(tool){
+    }
+    if(quiet && tool){
         // Dimmed: keep the session visible, small and without a bright fill.
-        tft.fillCircle(cx-112,cy+127,6,blend(orange,black,3));
+        tft.fillCircle(cx-112,cy+127,6,blend(themed?p.accent:orange,black,3));
         tft.setTextSize(2);
         tft.setTextColor(c.get(DateInk),black);
         String line=String(tool).substring(0,12)+" "+String(state?state:"").substring(0,8);
@@ -117,8 +180,8 @@ static void dial(const tm &now,bool quiet,const char *tool=nullptr,const char *s
     // 13f: no Serial inside the display lock and not on every repaint. The line
     // is kept and printed by dialLog() after the lock, only when it changed.
     char sig[64];
-    snprintf(sig,sizeof(sig),"[Dial] %s %s %04x %04x %04x %04x %04x",quiet?"dim":"active",clock,
-             digits,bg,c.get(DateInk),power,dots);
+    snprintf(sig,sizeof(sig),"[Dial] %s %s %04x %04x %04x %04x %04x%s",quiet?"dim":"active",clock,
+             digits,bg,c.get(DateInk),power,dots,pic?" pic":"");
     static bool lastTool=false;
     if(strcmp(sig,dialLine) || lastTool!=(tool!=nullptr)){
         strlcpy(dialLine,sig,sizeof(dialLine));

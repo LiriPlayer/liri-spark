@@ -304,8 +304,51 @@ uint32_t navCallback(cmd *c) {
         Serial.println("[Session] hangtest on");
         return true;
     }
+    if(nav=="pull"){           // test: same as pulling the quick menu down on the face
+        extern volatile bool ultraOnFace, ultraPullDown;
+        if(ultraOnFace) ultraPullDown=true; else Serial.println("[Nav] not on face");
+        return true;
+    }
+    if(nav=="usbinfo"){        // test: last USB drive result (NVS ultra-ui/usbLast)
+        extern void ultraUsbInfo();
+        ultraUsbInfo();
+        return true;
+    }
+    if(nav.startsWith("subdry:") || nav.startsWith("subtx:")){ // test liri18: RAW .sub timing (dry = nothing radiated)
+        extern void ultraSubTxUsb(const String &,bool);
+        const bool dry=nav.startsWith("subdry:");
+        ultraSubTxUsb(nav.substring(dry?7:6),dry);
+        return true;
+    }
+    if(nav.startsWith("fdump:")){ // test liri23: any SD file as hex lines (no modal "too big")
+        const String path=nav.substring(6);
+        File f=SD.open(path,FILE_READ);
+        if(!f || f.isDirectory()){if(f)f.close();Serial.println("[FDUMP] fehlt");return true;}
+        Serial.printf("[FDUMP] size=%u %s\n",unsigned(f.size()),path.c_str());
+        uint8_t b[48];char line[2*sizeof(b)+16];size_t off=0;
+        for(;;){
+            const int k=f.read(b,sizeof(b));
+            if(k<=0)break;
+            int n=snprintf(line,sizeof(line),"%06X ",unsigned(off));
+            for(int i=0;i<k;i++)n+=snprintf(line+n,sizeof(line)-n,"%02X",b[i]);
+            Serial.println(line);off+=k;
+        }
+        f.close();
+        Serial.println("[FDUMP] end");
+        return true;
+    }
     if(nav=="session"){
         ultraSessionInfo();
+        return true;
+    }
+    if(nav.startsWith("pic:")){ // test: start picture / dial background from SD (stored, active after restart)
+        extern void ultraPicUsb(const String &);
+        ultraPicUsb(nav.substring(4));
+        return true;
+    }
+    if(nav.startsWith("std:")){ // test: standard pictures (P3), plan/load, optional =<sd folder> offline
+        extern void ultraStdUsb(const String &);
+        ultraStdUsb(nav.substring(4));
         return true;
     }
     // 13f USB guard test: "nav txtest" (starts in 3 s, close COM6 meanwhile),

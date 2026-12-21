@@ -5,6 +5,7 @@
 #include "ultra_packet.inc"
 #include "ultra_send.inc"
 #include "ultra_ook_view.h"   // liri10: read-only .ook viewer (pure checks)
+#include "ultra_ook_sub.h"    // liri18-ooksub: .ook -> RAW .sub text (pure)
 namespace UltraMeter {
 #include "ultra_ook_view.inc"
 }
@@ -24,6 +25,7 @@ struct Document {
     String name;
     bool packet=false,unsaved=false;
     bool viewOnly=false;   // liri10: a .ook was viewed last, nothing loaded may be sent from here
+    const char *txWhy="Nur Datei";   // liri18: nullptr = RAW .sub can be sent
     int dbm=0;
     ~Document(){ free(data); }
     void receive(){
@@ -93,6 +95,8 @@ struct Document {
         free(data);
         data=buf; size=n; meta=temp; name=path.substring(path.lastIndexOf('/')+1);
         packet=twp; dbm=0; viewOnly=false;
+        txWhy="Nur Datei";
+        if(!twp){ UltraSubTx::Loaded l; txWhy=UltraSubTx::prepare(data,size,meta,l); }
         details();
     }
     void details() const {
@@ -114,7 +118,7 @@ struct Document {
         if (preset.startsWith("FuriHalSubGhzPreset")) preset.remove(0,strlen("FuriHalSubGhzPreset"));
         std::vector<Option> rows;
         const String fields[]={name,String(mhz),String(meta.raw?"RAW":"Key")+" / "+meta.protocol,
-                               preset,String((unsigned long)size)+" Bytes",String("Nur Datei")};
+                               preset,String((unsigned long)size)+" Bytes",String(txWhy?txWhy:"Senden möglich")};
         for (const auto &s : fields) rows.emplace_back(s,[](){});
         loopOptions(rows,MENU_TYPE_SUBMENU,"Dateiinfo");
     }
@@ -171,10 +175,12 @@ public:
             rows.emplace_back("Signalmesser",[&](){doc.meter();});
             rows.emplace_back("Empfangen",[&](){doc.receive();});
             rows.emplace_back("Senden",[&](){
-                if(!doc.viewOnly && (!doc.data || doc.packet)) UltraSend::openTest(doc.data,doc.size);
+                if(doc.viewOnly) return;
+                if(!doc.data || doc.packet) UltraSend::openTest(doc.data,doc.size);
+                else if(!doc.txWhy) UltraSubTx::open(doc.data,doc.size,doc.meta,doc.name);
             });
             rows[1].enabled=rows[2].enabled=doc.data!=nullptr;
-            rows[5].enabled=!doc.viewOnly && (!doc.data || doc.packet);
+            rows[5].enabled=!doc.viewOnly && (!doc.data || doc.packet || !doc.txWhy);
             if(doc.unsaved) rows[2].label="Paket speichern";
             ultraChildBack=false;
             index=loopOptions(rows,MENU_TYPE_SUBMENU,"Sub-GHz",index);
