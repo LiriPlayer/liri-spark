@@ -31,8 +31,13 @@ int scrollOffset = 0;
 const int maxMessages = 19;
 
 #define spreadingFactor 9
+#if __has_include(<ultra_ui.h>)
+#define SignalBandwidth UltraTx::bandwidthHz
+#define codingRateDenominator UltraTx::crDenominator
+#else
 #define SignalBandwidth 31.25E3
 #define codingRateDenominator 8
+#endif
 #define preambleLength 8
 
 int contentWidth = tftWidth - 20;
@@ -122,8 +127,9 @@ bool startLoraRadio(float bandMHz) {
     intlora = false;
 #if __has_include(<ultra_ui.h>)
     ultraChatBand = 0;
-    if (loraRadioVariant != LoRaRadioVariant::SX1262 || !(bandMHz >= 868.1f && bandMHz <= 868.5f)) {
-        displayError("868,1 - 868,5 MHz", true);
+    bandMHz = UltraTx::centerMHz;
+    if (loraRadioVariant != LoRaRadioVariant::SX1262) {
+        displayError("SX1262 fehlt", true);
         return false;
     }
 #endif
@@ -154,7 +160,12 @@ bool startLoraRadio(float bandMHz) {
     if (loraRadioVariant == LoRaRadioVariant::SX1262 && busyPin == GPIO_NUM_NC) {
         Serial.println("Warning: SX1262 selected but BUSY pin is not configured");
     }
+#ifdef ULTRA_RADIO_SPI_HZ
+    loraModule = new Module(getLoraCsPin(), irqPin, getLoraResetPin(), busyPin, *loraSpi,
+                            SPISettings(ULTRA_RADIO_SPI_HZ, MSBFIRST, SPI_MODE0));
+#else
     loraModule = new Module(getLoraCsPin(), irqPin, getLoraResetPin(), busyPin, *loraSpi);
+#endif
 
     int state = RADIOLIB_ERR_NONE;
     if (loraRadioVariant == LoRaRadioVariant::SX1276) {
@@ -198,26 +209,11 @@ bool startLoraRadio(float bandMHz) {
     return true;
 }
 
+#if __has_include(<ultra_ui.h>)
+#include "LoRaChat.inc"
+#else
 bool sendLoraMessage(String &payload) {
     if (!intlora) return false;
-#if __has_include(<ultra_ui.h>)
-    if (loraRadioVariant!=LoRaRadioVariant::SX1262 || !lora1262 ||
-        !(ultraChatBand>=868.1f && ultraChatBand<=868.5f)) return false;
-    const size_t n=payload.length();
-    if (!n || n>255) { displayError("Max. 255 Bytes",true); return false; }
-    loraInterruptEnabled=false;
-    const char *error=UltraTx::attempt(*lora1262,(uint8_t*)payload.c_str(),n,UltraTx::chatUs(n),
-                                      [](){return ultraStopping() || ultraOverlayBusy() || returnToMenu;});
-    loraPacketReceived=false;
-    const int rx=lora1262->startReceive();
-    loraInterruptEnabled=true;
-    if (rx) intlora=false;
-    if (error || rx) {
-        displayError(error ? error : "Gesendet, RX Fehler",true);
-        return !error;
-    }
-    return true;
-#else
     loraInterruptEnabled = false;
     int state = RADIOLIB_ERR_NONE;
     if (loraRadioVariant == LoRaRadioVariant::SX1276 && lora1276) {
@@ -237,11 +233,14 @@ bool sendLoraMessage(String &payload) {
         return false;
     }
     return true;
-#endif
 }
+#endif
 
 void reciveMessage() {
     if (!loraPacketReceived || !intlora) return;
+#if __has_include(<ultra_ui.h>)
+    UltraChat::receivePacket();
+#else
     loraInterruptEnabled = false;
     loraPacketReceived = false;
     String incoming;
@@ -266,6 +265,7 @@ void reciveMessage() {
         lora1276->startReceive();
     }
     loraInterruptEnabled = true;
+#endif
 }
 
 // render stuff
@@ -277,10 +277,19 @@ void render() {
     tft.setTextColor(0x6DFC);
     if (!intlora) { tft.drawString("Lora Init Failed", 10, 13); }
     Serial.println(String(displayName));
+#if __has_include(<ultra_ui.h>)
+    tft.drawString(UltraChat::session->status[0] ? String(UltraChat::session->status) :
+                   String("USRN: ") + displayName, 10, 8);
+#else
     tft.drawString("USRN: " + String(displayName), 10, 25);
+#endif
 
     int yPos = yStart;
+#if __has_include(<ultra_ui.h>)
+    int endLine = scrollOffset + UltraChat::rows();
+#else
     int endLine = scrollOffset + maxMessages;
+#endif
     if (endLine > messages.size()) endLine = messages.size();
     for (int i = scrollOffset; i < endLine; i++) {
         tft.setTextColor(bruceConfig.priColor);
@@ -295,14 +304,23 @@ void loadMessages() {
     File file = LittleFS.open("/chats.txt", "r");
     while (file.available()) {
         String line = file.readStringUntil('\n');
+#if __has_include(<ultra_ui.h>)
+        if (line.endsWith("\r")) line.remove(line.length()-1);
+        UltraChat::showText(line);
+#else
         messages.push_back(line);
+#endif
     }
     file.close();
+#if __has_include(<ultra_ui.h>)
+    scrollOffset=UltraChat::bottom();
+#else
     if (messages.size() > maxMessages) {
         scrollOffset = messages.size() - maxMessages;
     } else {
         scrollOffset = 0;
     }
+#endif
 }
 
 // optional call funcs
@@ -322,14 +340,11 @@ void sendmsg() {
         update = true;
         return;
     }
+#if __has_include(<ultra_ui.h>)
+    UltraChat::compose();
+#else
     msg = keyboard(msg, 256, "Message:");
     if (msg == "\x1B") return;
-#if __has_include(<ultra_ui.h>)
-    if (!msg.length() || ultraStopping() || ultraOverlayBusy()) return;
-    String payload = String(displayName) + ": " + msg;
-    if (!sendLoraMessage(payload)) { update=true; return; }
-    msg=payload;
-#else
     msg = String(displayName) + ": " + msg;
     if (msg == "") return;
     Serial.println(msg);
@@ -337,7 +352,6 @@ void sendmsg() {
         update = true;
         return;
     }
-#endif
     tft.fillScreen(TFT_BLACK);
     update = true;
     File file = LittleFS.open("/chats.txt", "a");
@@ -347,6 +361,7 @@ void sendmsg() {
     messages.push_back(msg);
     if (messages.size() > maxMessages) { scrollOffset = messages.size() - maxMessages; }
     msg = "";
+#endif
 }
 
 void upress() {
@@ -359,7 +374,11 @@ void upress() {
 
 void downpress() {
     Serial.println("Down Pressed");
+#if __has_include(<ultra_ui.h>)
+    if (scrollOffset < UltraChat::bottom()) {
+#else
     if (scrollOffset < messages.size() - maxMessages) {
+#endif
         scrollOffset++;
         update = true;
     }
@@ -396,7 +415,8 @@ void mainloop() {
         reciveMessage();
         if (breakloop) { break; }
 #if __has_include(<ultra_ui.h>)
-        if(ultraStopping()) break;
+        if(ultraStopping() || returnToMenu) break;
+        UltraChat::poll();
 #endif
 #ifdef HAS_3_BUTTONS
         if (EscPress) {
@@ -476,17 +496,14 @@ void lorachat() {
     JsonDocument doc;
     deserializeJson(doc, file);
     displayName = doc["LoRa_Name"].as<String>();
-    double BAND = doc["LoRa_Frequency"].as<String>().toDouble();
     file.close();
 #if __has_include(<ultra_ui.h>)
     loraRadioVariant = LoRaRadioVariant::SX1262;
+    const float bandMHz = UltraTx::centerMHz;
 #else
+    const double BAND = doc["LoRa_Frequency"].as<String>().toDouble();
     selectRadioVariant(doc);
-#endif
-    float bandMHz = (BAND > 1000) ? BAND / 1000000.0f : BAND;
-#if __has_include(<ultra_ui.h>)
-    // Legacy Ultra default straddles the band edge. Keep user storage intact.
-    if (bandMHz == 868.0f) bandMHz = UltraTx::centerMHz;
+    const float bandMHz = (BAND > 1000) ? BAND / 1000000.0f : BAND;
 #endif
     if (bandMHz <= 0) {
         displayError("Invalid LoRa frequency", true);
@@ -510,8 +527,22 @@ void lorachat() {
     }
     tft.setTextWrap(true, true);
     tft.setTextDatum(TL_DATUM);
+#if __has_include(<ultra_ui.h>)
+    void *mem=heap_caps_malloc(sizeof(UltraChat::Session),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if (mem) {
+        UltraChat::session=new(mem) UltraChat::Session;
+        loadMessages();
+        mainloop();
+        UltraChat::session->~Session();
+        UltraChat::session=nullptr;
+        heap_caps_free(mem);
+        messages.clear();
+        msg="";
+    } else displayError("Chat RAM fehlt",true);
+#else
     loadMessages();
     mainloop();
+#endif
 #if __has_include(<ultra_ui.h>)
     intlora=false;
     ultraChatBand=0;
@@ -533,11 +564,15 @@ void changeusername() {
     deserializeJson(doc, file);
     file.close();
     doc["LoRa_Name"] = username;
+#if __has_include(<ultra_ui.h>)
+    doc["LoRa_Frequency"] = DEFAULT_LORA_FREQUENCY;
+#endif
     file = LittleFS.open("/lora_settings.json", "w");
     serializeJson(doc, file);
     file.close();
 }
 
+#if !__has_include(<ultra_ui.h>)
 void chfreq() {
     tft.fillScreen(TFT_BLACK);
     char buf[15];
@@ -547,12 +582,7 @@ void chfreq() {
     file.close();
 
     double dfreq = doc["LoRa_Frequency"].as<String>().toDouble();
-#if __has_include(<ultra_ui.h>)
-    if (dfreq>1000) dfreq/=1000000;
-    if (dfreq==868.0) dfreq=868.3;
-#else
     dfreq = dfreq / 1000000;
-#endif
     snprintf(buf, sizeof(buf), "%.3f", dfreq);
     String freq = num_keyboard(buf, 12, "in Mhz");
     dfreq = freq.toDouble();
@@ -563,9 +593,6 @@ void chfreq() {
         displayError("Invalid value, Exceeds 1Ghz");
         return;
     }
-#if __has_include(<ultra_ui.h>)
-    if (!(dfreq>=868.1 && dfreq<=868.5)) { displayError("868,1 - 868,5 MHz",true); return; }
-#endif
     dfreq = dfreq * 1000000;
     snprintf(buf, sizeof(buf), "%.2f", dfreq);
     doc["LoRa_Frequency"] = buf;
@@ -574,4 +601,5 @@ void chfreq() {
     serializeJson(doc, file);
     file.close();
 }
+#endif
 #endif

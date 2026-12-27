@@ -608,6 +608,22 @@ void readFs(FS &fs, const String &folder, const String &allowed_ext) {
 **  Function: loopSD
 **  Where you choose what to do with your SD Files
 **********************************************************************/
+#if __has_include(<ultra_ui.h>)
+bool ultraIsPicture(const String &name);        // ultra_viewer.inc
+int ultraViewImage(FS &fs, const String &path); // 0 closed, 1 used, 2 deleted
+bool watchDeleteFile(FS &fs, const String &path) {
+    const String title = path.substring(path.lastIndexOf('/') + 1) + " löschen?";
+    std::vector<Option> choices = {{"Nein", []() {}}, {"Ja, löschen", []() {}}};
+    if (loopOptions(choices, MENU_TYPE_REGULAR, title.c_str()) != 1 || returnToMenu) return false;
+    // Only remove a single file. Never recurse if the entry changed.
+    File f = fs.open(path, FILE_READ);
+    if (!f || f.isDirectory()) { displayError("Datei fehlt", true); return false; }
+    f.close();
+    if (!fs.remove(path)) { displayError("Löschen fehlgeschlagen", true); return false; }
+    displaySuccess("Gelöscht", true);
+    return true;
+}
+#endif
 String loopSD(FS &fs, bool filePicker, const String &allowed_ext, String rootPath, bool interpreter) {
     delay(10);
     if (!fs.exists(rootPath)) {
@@ -771,6 +787,10 @@ String loopSD(FS &fs, bool filePicker, const String &allowed_ext, String rootPat
                 options.push_back({"Copy->SD", [=]() { copyToFs(LittleFS, SD, filepath); }});
 
             // custom file formats commands added in front
+#if __has_include(<ultra_ui.h>)
+            if (ultraIsPicture(filepath))
+                options.insert(options.begin(), {"View Image", [&]() { ultraViewImage(fs, filepath); }});
+#else
             if (filepath.endsWith(".jpg") || filepath.endsWith(".gif") || filepath.endsWith(".bmp") ||
                 filepath.endsWith(".png"))
                 options.insert(options.begin(), {"View Image", [&]() {
@@ -779,6 +799,7 @@ String loopSD(FS &fs, bool filePicker, const String &allowed_ext, String rootPat
                                                      while (!check(AnyKeyPress))
                                                          vTaskDelay(10 / portTICK_PERIOD_MS);
                                                  }});
+#endif
             if (filepath.endsWith(".ir")) {
                 options.insert(options.begin(), {"IR Choose cmd", [&]() {
                                                      delay(200);

@@ -40,11 +40,10 @@ bool storeName(bool start, const String &v) {
     return SparkUI::save(s);
 }
 // Reads and decodes dir/name. Never touches the file.
-UltraPics::Image load(const char *dir, const String &name, int maxW, int maxH) {
+UltraPics::Image loadFs(FS &fs, const String &path, int maxW, int maxH) {
     UltraPics::Image r;
-    if (!sdcardMounted) { r.err = "SD fehlt"; return r; }
-    const String path = String(dir) + "/" + name;
-    File f = SD.open(path, FILE_READ);
+    if (&fs == (FS *)&SD && !sdcardMounted) { r.err = "SD fehlt"; return r; }
+    File f = fs.open(path, FILE_READ);
     if (!f || f.isDirectory()) { if (f) f.close(); r.err = "Datei fehlt"; return r; }
     const size_t size = f.size();
     if (!size || size > UltraPics::kMaxFile) { f.close(); r.err = size ? "Datei zu gross" : "Datei leer"; return r; }
@@ -56,6 +55,9 @@ UltraPics::Image load(const char *dir, const String &name, int maxW, int maxH) {
     r = UltraPics::decode(JpegDec, buf, size, maxW, maxH, psAlloc, psFree);
     psFree(buf);
     return r;
+}
+UltraPics::Image load(const char *dir, const String &name, int maxW, int maxH) {
+    return loadFs(SD, String(dir) + "/" + name, maxW, maxH);
 }
 void push(const UltraPics::Image &img, int w, int h) {
     const auto f = UltraPics::fit(img.w, img.h, w, h);
@@ -309,3 +311,4 @@ void ultraPicUsb(const String &arg) {
     Serial.printf("[Pics] usb %s %s %dx%d %s\n", what.c_str(), name.c_str(), w, h, ok ? "stored" : "store failed");
 }
 #endif
+#include "ultra_viewer.inc"

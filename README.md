@@ -8,8 +8,18 @@ Liri Spark is a fork of Bruce. Almost everything you see here – the tools, the
 - **Fixes go back to Bruce.** Changes that help every T-Watch Ultra user are sent upstream as pull requests (for example [BruceDevices/firmware#3220](https://github.com/BruceDevices/firmware/pull/3220)).
 - **What Liri Spark adds:** its own watch face, menu design and Sub-GHz screens for the T-Watch Ultra. These changes will appear on this branch (`liri-spark`). The `main` branch follows Bruce unchanged.
 - **Transmit limits are intentional.** The Sub-GHz and LoRa send paths only allow the EU 868 MHz band (868.0–868.6 MHz), low output power and a limited transmit time (duty cycle). They follow the EU/Swiss rules for short range devices. Please do not remove or raise them.
+- **Legal notice.** You are responsible for how you use this firmware. Only transmit on frequencies, at power levels and with duty cycles that are allowed in your country, and only test networks, tags and devices that you own or have written permission to test. Interfering with, intercepting or accessing other people's communication or devices is a criminal offence in Switzerland, the EU and most other countries. The software comes without any warranty.
 - **License:** AGPL-3.0, same as Bruce. The Liri name and logo are not covered by the code license.
 - Part of the Liri family: [Liri Media Player](https://github.com/LiriPlayer/liri-releases).
+
+## Install Liri Spark Watch (T-Watch Ultra only)
+
+1. Download `LiriSparkWatch-<version>-lilygo-t-watch-ultra.bin` from the [releases](https://github.com/LiriPlayer/liri-spark/releases) and compare its SHA-256.
+2. **Back up your watch first.** The file replaces the bootloader, the partition table and the settings, including an installed launcher:
+   `esptool --port <PORT> read-flash 0 0x1000000 backup.bin`
+3. Flash it: `esptool --port <PORT> --baud 921600 write-flash 0x0 LiriSparkWatch-<version>-lilygo-t-watch-ultra.bin`
+
+To go back, write your `backup.bin` to `0x0`. Do not use this file on a T-Watch S3 or any other watch, the pins are different.
 
 ---
 

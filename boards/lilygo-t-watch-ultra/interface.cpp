@@ -330,12 +330,12 @@ static bool takePowerHome() {
     return PPM.writeRegister(XPOWERS_AXP2101_INTSTS2, mask) == 0;
 }
 
-volatile uint32_t ultraTapSeq = 0;
+volatile uint32_t ultraTapSeq = 0, ultraHeldTapSeq = 0; // held = the last tap lasted 0.6 s or longer
 volatile int ultraTapX = 0, ultraTapY = 0;
 struct UltraContact {
     BruceTouchPoint start{};
     bool active = false, swipeMode = false, cancelled = false, missing = false;
-    uint32_t missingSince = 0;
+    uint32_t missingSince = 0, began = 0;
     int direction = 0;
 
     void clearDrag() {
@@ -355,6 +355,7 @@ struct UltraContact {
                 active = true;
                 swipeMode = swipe;
                 start = p;
+                began = now;
                 direction = 0;
                 cancelled = isSleeping || wakeUpScreen();
                 if (isSleeping) AnyKeyPress = true;
@@ -401,7 +402,9 @@ struct UltraContact {
             if (touchPoint.pressed) {
                 ultraTapX = touchPoint.x;
                 ultraTapY = touchPoint.y;
-                ultraTapSeq = ultraTapSeq + 1;
+                const uint32_t next = ultraTapSeq + 1;
+                ultraHeldTapSeq = missingSince - began >= 600 ? next : 0;
+                ultraTapSeq = next;
             }
         }
     }

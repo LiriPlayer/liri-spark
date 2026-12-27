@@ -9,12 +9,14 @@
 namespace UltraTx {
 constexpr int8_t powerDbm = -9;
 constexpr float centerMHz = 868.3f;
+constexpr uint32_t bandwidthHz = 125000; // 868.2375-868.3625 MHz, inside 868.0-868.6 MHz
+constexpr uint8_t crDenominator = 5;
 constexpr uint32_t limitUs = 12000000, marginUs = 10000, refillUsPerSec = 6000;
 static_assert(limitUs + 3600 * refillUsPerSec < 36000000, "rolling hour");
 
-// SF9, 31.25 kHz, LDRO on, explicit header, CRC, CR 4/8, preamble 8.
+// SF9, 125 kHz, LDRO off, explicit header, CRC, CR 4/5, preamble 8.
 constexpr uint32_t chatUs(size_t n) {
-    return n && n <= 255 ? 4096u * (81u + 32u * ((8u*n + 8u + 27u) / 28u)) : 0;
+    return n && n <= 255 ? 1024u * (81u + 4u * crDenominator * ((8u*n + 8u + 35u) / 36u)) : 0;
 }
 
 // One monotonic token bucket. Boot never grants credit, even without RTC,
