@@ -1,4 +1,5 @@
 #if !defined(LITE_VERSION)
+#include "core/usb_return.h"
 #include "ducky_typer.h"
 #include "core/display.h"
 #include "ducky_expr.h"
@@ -778,6 +779,7 @@ void ducky_startKb(HIDInterface *&hid, bool ble, int functionId) {
             if (duckyUsbKeyboard == nullptr) duckyUsbKeyboard = new USBHIDKeyboard();
             hid = duckyUsbKeyboard;
             USB.begin();
+            usbHidEnter();
 
             while (!tud_mounted()) {
                 printStatusBadUSBBLE("Waiting USB Host...");
@@ -949,6 +951,7 @@ void ducky_setup(HIDInterface *&hid, bool ble) {
 EXIT:
     if (!ble) {
         duckyReleaseWiredHid(hid);
+        usbHidLeave(); // COM port back without a restart
 #if !defined(USB_as_HID)
         mySerial.end();
         Serial.begin(115200);
@@ -2085,6 +2088,7 @@ void key_input_from_string(const String &text) {
     ducky_startKb(hid_usb, false, 0);
     hid_usb->print(text.c_str());
     duckyReleaseWiredHid(hid_usb);
+    usbHidLeave();
 #if !defined(USB_as_HID)
     mySerial.end();
 #endif
@@ -2277,6 +2281,7 @@ EXIT:
 
     if (!ble) {
         duckyReleaseWiredHid(hid);
+        usbHidLeave(); // COM port back without a restart
 #if !defined(USB_as_HID)
         mySerial.end();
         Serial.begin(115200);

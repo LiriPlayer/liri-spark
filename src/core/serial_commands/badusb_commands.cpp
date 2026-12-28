@@ -1,5 +1,6 @@
 #include "badusb_commands.h"
 #include "core/sd_functions.h"
+#include "core/usb_return.h"
 #include "helpers.h"
 #include "modules/badusb_ble/ducky_typer.h"
 
@@ -30,13 +31,8 @@ uint32_t badusbFileCallback(cmd *c) {
 #ifdef USB_as_HID
     ducky_startKb(hid_usb, false);
     key_input(*fs, filepath, hid_usb);
-    delete hid_usb;
-    hid_usb = nullptr;
-
-    // TODO: need to reinit serial when finished
-    // Kb.end();
-    // USB.~ESPUSB(); // Explicit call to destructor
-    // serialDevice->begin(115200);
+    hid_usb = nullptr; // shared keyboard, must not be deleted (see ducky_typer.cpp)
+    usbHidLeave();     // COM port back without a restart
 
     return true;
 #else
@@ -63,8 +59,8 @@ uint32_t badusbBufferCallback(cmd *c) {
 #ifdef USB_as_HID
     ducky_startKb(hid_usb, false);
     key_input(PSRamFS, tmpfilepath, hid_usb);
-    delete hid_usb;
-    hid_usb = nullptr;
+    hid_usb = nullptr; // shared keyboard, must not be deleted (see ducky_typer.cpp)
+    usbHidLeave();     // COM port back without a restart
 
     PSRamFS.remove(tmpfilepath);
     return true;

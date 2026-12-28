@@ -1,5 +1,6 @@
 #include "util_commands.h"
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 #include "core/bus_HAL.h"
 #include "core/main_menu.h"
 #include "core/sd_functions.h"
@@ -335,6 +336,17 @@ uint32_t navCallback(cmd *c) {
         }
         f.close();
         Serial.println("[FDUMP] end");
+        return true;
+    }
+    if(nav.startsWith("escin:")){ // test: "nav escin:15000,3" = Esc after 15 s, 3x every 2 s (USB tools have no COM port)
+        static esp_timer_handle_t timer=nullptr; static volatile int left=0;
+        int ms=0,n=1; sscanf(nav.c_str()+6,"%d,%d",&ms,&n);
+        if(!timer){
+            esp_timer_create_args_t a={}; a.name="escin";
+            a.callback=[](void*){ EscPress=true; AnyKeyPress=true; if(--left>0) esp_timer_start_once(timer,2000000); };
+            esp_timer_create(&a,&timer);
+        }
+        esp_timer_stop(timer); left=max(1,n); esp_timer_start_once(timer,uint64_t(max(100,ms))*1000);
         return true;
     }
     if(nav=="session"){

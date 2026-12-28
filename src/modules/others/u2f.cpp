@@ -1,6 +1,7 @@
 #include "u2f.h"
 #include "core/display.h"
 #include "core/sd_functions.h"
+#include "core/usb_return.h"
 #include <cstdio>
 #include <cstring>
 
@@ -145,6 +146,7 @@ public:
         // Prepare the HID TX synchronization before USB enumeration.
         _hid.begin();
         USB.begin();
+        usbHidEnter();
         uint32_t t0 = millis();
         while (!_hid.ready() && (millis() - t0) < 4000) delay(10);
         if (!_hid.ready()) Serial.println("[FIDO] USB not ready yet (connect USB host)");
@@ -1775,6 +1777,7 @@ void u2f_setup() {
     }
 
     device.end();
+    usbHidLeave(); // COM port back without a restart
 }
 
 #else

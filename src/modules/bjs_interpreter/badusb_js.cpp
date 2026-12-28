@@ -1,5 +1,6 @@
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
 #include "badusb_js.h"
+#include "core/usb_return.h"
 #include "modules/badusb_ble/ducky_typer.h"
 
 #include "helpers_js.h"
@@ -23,6 +24,7 @@ JSValue native_badusbRunFile(JSContext *ctx, JSValue *this_val, int argc, JSValu
 JSValue native_badusbSetup(JSContext *ctx, JSValue *this_val, int argc, JSValue *argv) {
 #if defined(USB_as_HID)
     if (hid_usb == nullptr) ducky_startKb(hid_usb, false);
+    else usbHidEnter(); // another USB tool may have given the port back
     return JS_NewBool(true);
 #else
     return JS_NewBool(false);

@@ -1,6 +1,7 @@
 // AutoClicker - v1.1 (Updated by Senape3000)
 // Optimized for stability, readability, and dynamic GUI scaling
 
+#include "core/usb_return.h"
 #include "clicker.h"
 #include "core/display.h"
 #include "core/mykeyboard.h"
@@ -63,6 +64,7 @@ LayoutConfig::LayoutConfig() {
 void initClickerUSB() {
     if (Mouse == nullptr) Mouse = new USBHIDMouse();
     USB.begin();
+    usbHidEnter();
     if (Mouse != nullptr) Mouse->begin();
     // Serial.println("[USB] Clicker initialized");
 }
@@ -84,6 +86,7 @@ void cleanupClickerUSB() {
     delay(100);
     USB.enableDFU(); // Re-enable DFU for future uploads
     delay(100);
+    usbHidLeave(); // COM port back without a restart
     // Serial.println("[USB] Cleanup complete");
 }
 // ===== UI DRAWING FUNCTIONS =====
