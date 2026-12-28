@@ -136,7 +136,10 @@ void TagOMatic::select_state() {
     options.emplace_back("Write NDEF", [this]() { set_state(WRITE_NDEF_MODE); });
     options.emplace_back("Erase tag", [this]() { set_state(ERASE_MODE); });
 
-    loopOptions(options);
+    if (loopOptions(options) < 0 && !returnToMenu) { // closed without a choice: show the tool again
+        display_banner();
+        if (_read_uid) dump_card_details();
+    }
 }
 
 void TagOMatic::set_state(RFID_State state) {
@@ -413,8 +416,7 @@ void TagOMatic::emulate_ndef_data() {
     if (!_ndef_created) {
         create_ndef_message();
         if (!_ndef_created) {
-            set_state(READ_MODE);
-            return; // user backed out of the content picker
+            return leave_state(); // user backed out of the content picker
         }
         display_banner();
         dump_ndef_details();
@@ -513,6 +515,7 @@ void TagOMatic::write_data() {
 void TagOMatic::write_ndef_data() {
     if (!_ndef_created) {
         create_ndef_message();
+        if (!_ndef_created) return leave_state(); // backed out: never write the previous content
         display_banner();
         dump_ndef_details();
     }
@@ -538,7 +541,19 @@ void TagOMatic::create_ndef_message() {
         {"Saved links",  [this]() { create_ndef_link(); }},
     };
 
-    loopOptions(options);
+    // Backing out of one kind returns to this list, backing out of the list leaves.
+    const auto kinds = options;
+    int index = 0;
+    while (index >= 0 && !_ndef_created && !returnToMenu) {
+        options = kinds;
+        index = loopOptions(options, MENU_TYPE_REGULAR, "", index);
+    }
+}
+
+// Back goes where the user came from: the NFC menu, or reading if the mode was changed inside the tool.
+void TagOMatic::leave_state() {
+    if (current_state == _initial_state) returnToMenu = true;
+    else set_state(READ_MODE);
 }
 
 void TagOMatic::build_ndef_text_payload(const String &text) {
@@ -619,7 +634,7 @@ void TagOMatic::create_ndef_url() {
         {"None",         [&]() { prefix = ""; }            },
     };
 
-    loopOptions(options);
+    if (loopOptions(options) < 0) return;
 
     String ndef_data = keyboard(prefix, NDEF_DATA_SIZE, "NDEF data:");
     if (ndef_data == "\x1B") return;
@@ -682,6 +697,8 @@ void TagOMatic::load_file() {
         };
 
         loopOptions(options);
+    } else if (result == RFIDInterface::TAG_NOT_PRESENT) { // file picker cancelled
+        leave_state();
     } else {
         displayError("Error loading file.", true);
         set_state(READ_MODE);

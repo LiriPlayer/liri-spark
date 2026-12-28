@@ -128,12 +128,15 @@ void jam_detect_setup() {
         uint32_t t0 = millis();
         uint32_t lastFrame = 0;
         while (millis() - t0 < JD_DWELL) {
-            if (check(EscPress)) {
+            if (check(EscPress) || check(SelPress)) { // "OK"/Esc = done
                 returnToMenu = true;
                 break;
             }
             if (check(UpPress) && threshold < 250) threshold += 5;
             if (check(DownPress) && threshold > 5) threshold -= 5;
+            // On-screen footer "< OK >" (touch maps to Prev/Sel/Next): make "<"/">" adjust too.
+            if (check(NextPress) && threshold < 250) threshold += 5; // ">"
+            if (check(PrevPress) && threshold > 5) threshold -= 5;   // "<"
 
             // live extrapolated rate for the deauths seen so far this window
             uint32_t live = (uint32_t)jd_deauth * 1000UL / JD_DWELL;

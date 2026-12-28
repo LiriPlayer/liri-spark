@@ -59,6 +59,7 @@ public:
 private:
     RFIDInterface *_rfid;
     RFID_State _initial_state;
+    void leave_state();
     bool _read_uid = false;
     bool _ndef_created = false;
     uint32_t _lastReadTime = 0;

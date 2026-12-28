@@ -113,7 +113,8 @@ void nrf_spectrum() {
     NRFradio.setDataRate(RF24_1MBPS);
 
     uint32_t lastFrame = 0, lastRow = 0;
-    while (!check(EscPress)) {
+    // Footer "OK" (Sel) exits too, not only the invisible Esc zone top-right.
+    while (!check(EscPress) && !check(SelPress)) {
         scanChannels();
 
         int maxCh = 0;

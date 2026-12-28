@@ -151,7 +151,10 @@ void SRIXTool::select_state() {
     }
     options.emplace_back("PN532 Info", [this]() { set_state(PN_INFO_MODE); });
 
-    loopOptions(options);
+    if (loopOptions(options) < 0 && !returnToMenu) { // closed without a choice: show the tool again
+        _screen_drawn = false;
+        display_banner();
+    }
 }
 
 void SRIXTool::set_state(SRIX_State state) {

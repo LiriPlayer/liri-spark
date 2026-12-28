@@ -97,7 +97,7 @@ void RFID125::select_state() {
     // options.push_back({"Load file",  [this]() { set_state(LOAD_MODE); }});
     // options.push_back({"Write NDEF", [this]() { set_state(WRITE_NDEF_MODE); }});
     // options.push_back({"Erase tag",  [this]() { set_state(ERASE_MODE); }});
-    loopOptions(options);
+    if (loopOptions(options) < 0 && !returnToMenu) display_banner(); // closed: show the tool again
 }
 
 void RFID125::set_state(RFID125_State state) {
@@ -134,6 +134,14 @@ void RFID125::cls() {
 }
 
 void RFID125::display_banner() {
+#if __has_include(<ultra_ui.h>)
+    drawMainBorderWithTitle("125 kHz lesen"); // the plain header ran into the clock
+    printSubtitle(_current_state == SAVE_MODE ? "SAVE MODE" : "READ MODE");
+    padprintln("");
+    padprintln("Press [OK] to change mode.");
+    padprintln("");
+    return;
+#endif
     cls();
     tft.setTextSize(FM);
     padprintln("RFID 125kHz");

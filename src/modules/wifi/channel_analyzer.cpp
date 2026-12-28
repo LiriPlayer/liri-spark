@@ -93,6 +93,10 @@ void channel_analyzer_setup() {
         }
         if (check(UpPress) && dwell < 1000) dwell += 100;  // longer dwell = more accurate
         if (check(DownPress) && dwell > 150) dwell -= 100; // shorter dwell = faster sweep
+        // On-screen footer "< OK >" (touch maps to Prev/Sel/Next): make the visible buttons work.
+        if (check(NextPress) && dwell < 1000) dwell += 100; // ">" slower, more accurate
+        if (check(PrevPress) && dwell > 150) dwell -= 100;  // "<" faster sweep
+        if (check(SelPress)) { returnToMenu = true; break; } // "OK" = done
 
         uint8_t ch = CA_CHANNELS[idx];
         esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
@@ -105,7 +109,7 @@ void channel_analyzer_setup() {
         uint32_t t0 = millis();
         uint32_t lastFrame = 0;
         while (millis() - t0 < dwell) {
-            if (check(EscPress)) {
+            if (check(EscPress) || check(SelPress)) { // "OK"/Esc = done, even mid-dwell
                 returnToMenu = true;
                 break;
             }

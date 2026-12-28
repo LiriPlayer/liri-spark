@@ -133,7 +133,8 @@ void rf_waterfall_run() {
     uint8_t bins[WF_BINS];
 
     uint32_t lastStatus = 0;
-    while (!check(EscPress)) {
+    // Footer "OK" (Sel) exits too; "<"/">" (Prev/Next) pan the window.
+    while (!check(EscPress) && !check(SelPress)) {
         // Sweep the band once — WF_BINS RSSI samples with a real settle so the
         // reading reflects the tuned frequency instead of the noise floor.
         int maxBin = 0;
@@ -152,7 +153,7 @@ void rf_waterfall_run() {
                 maxRssi = rssi;
                 maxBin = b;
             }
-            if (check(EscPress)) break;
+            if (check(EscPress) || check(SelPress)) break;
         }
 
         // Interpolate the bins across the plot columns for a continuous trace,
@@ -184,7 +185,7 @@ void rf_waterfall_run() {
         if (millis() - lastStatus >= 350) {
             lastStatus = millis();
             float peakFreq = f_start + (f_end - f_start) * maxBin / (WF_BINS - 1);
-            plot.status(String(maxRssi) + "dBm @" + String(peakFreq, 3) + "MHz  UP/DN pan");
+            plot.status(String(maxRssi) + "dBm @" + String(peakFreq, 3) + "MHz  <> pan  OK quit");
         }
 
         // Pan the whole window and refresh the ruler + peak history.

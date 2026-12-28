@@ -61,6 +61,7 @@ bool _wifiConnect(const String &ssid, int encryption, int32_t channel, const uin
 
     while (!connected) {
         wakeUpScreen();
+        retry = false; // M5: Back after a second failure asked for the password again
 
         options = {
             {"Retry",  [&]() { retry = true; } },
@@ -286,8 +287,8 @@ bool wifiConnectMenu(wifi_mode_t mode) {
             break;
     }
 
-    if (returnToMenu) {
-        wifiDisconnect(); // Forced turning off the wifi module if exiting back to the menu
+    if (returnToMenu || !wifiConnected) {
+        wifiDisconnect(); // L2: free the radio's DMA when leaving without a live connection (U27 #4)
         return false;
     }
     return wifiConnected;
