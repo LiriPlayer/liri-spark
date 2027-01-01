@@ -41,6 +41,19 @@ Real screenshots from the watch with test data. The menus are in German.
 
 Video frame: *Big Buck Bunny*, © Blender Foundation, [peach.blender.org](https://peach.blender.org), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 
+## In progress: motion detection over Wi-Fi
+
+<img src="./media/liri-spark/motion.png" width="560" alt="Motion screen on the T-Watch Ultra, next to an M5Stack StickS3">
+
+**Experimental, work in progress.** The watch can notice movement in the room, and partly through a wall, from changes in Wi-Fi signals (CSI). Open it under WLAN › Bewegung and put the watch down.
+
+- **Watch only:** it uses Wi-Fi routers nearby as transmitters, without logging in. False alarms are still possible.
+- **With an M5Stack StickS3 as transmitter:** more reliable in our first tests (10 of 10 walks through a door detected). Through a wall there were only two test rounds so far, with a weak signal. The firmware for the stick is not published yet.
+- It shows **that** something moves, not who or where, and no picture. Do not use it as an alarm or safety device.
+- Only use it in your own rooms or with the consent of the people there.
+
+Image: composed, with a real screenshot placed on the watch. Watch drawing from the [Meshtastic web flasher](https://github.com/meshtastic/web-flasher) (GPL-3.0, screen changed), StickS3 picture from the [Zephyr Project](https://github.com/zephyrproject-rtos/zephyr) (Apache-2.0). Not affiliated with LilyGO, M5Stack, Meshtastic or Zephyr.
+
 ## Install Liri Spark Watch (T-Watch Ultra only)
 
 1. Download `LiriSparkWatch-<version>-lilygo-t-watch-ultra.bin` from the [releases](https://github.com/LiriPlayer/liri-spark/releases) and compare its SHA-256.
