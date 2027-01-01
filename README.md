@@ -12,6 +12,35 @@ Liri Spark is a fork of Bruce. Almost everything you see here – the tools, the
 - **License:** AGPL-3.0, same as Bruce. The Liri name and logo are not covered by the code license.
 - Part of the Liri family: [Liri Media Player](https://github.com/LiriPlayer/liri-releases).
 
+## Screenshots
+
+Real screenshots from the watch with test data. The menus are in German.
+
+<table>
+  <tr>
+    <td align="center"><img src="./media/liri-spark/watchface.png" width="190" alt="Watch face with the running tool"><br>Watch face</td>
+    <td align="center"><img src="./media/liri-spark/modules.png" width="190" alt="Module menu: Wi-Fi, Bluetooth, Sub-GHz, GPS, NFC, system"><br>Modules</td>
+    <td align="center"><img src="./media/liri-spark/finder.png" width="190" alt="Frequency finder with selectable bands"><br>Frequency finder</td>
+    <td align="center"><img src="./media/liri-spark/recorder.png" width="190" alt="Sub-GHz recorder with live signal level"><br>Sub-GHz recorder</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="./media/liri-spark/remote-learn.png" width="190" alt="Learning a key from your own remote control"><br>Learn your own remote</td>
+    <td align="center"><img src="./media/liri-spark/meshcore-chat.png" width="190" alt="Private MeshCore chat with delivery status"><br>MeshCore chat</td>
+    <td align="center"><img src="./media/liri-spark/design.png" width="190" alt="Design menu with themes, watch faces and colors"><br>Themes and watch faces</td>
+    <td align="center"><img src="./media/liri-spark/video.png" width="190" alt="Video player with pause, seek and volume"><br>Video player</td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center"><img src="./media/liri-spark/meshcore-chats.png" width="255" alt="MeshCore chat list in landscape"><br>MeshCore chats</td>
+    <td align="center"><img src="./media/liri-spark/nfc.png" width="255" alt="NFC menu in landscape"><br>NFC tools</td>
+    <td align="center"><img src="./media/liri-spark/keyboard.png" width="255" alt="On-screen keyboard in landscape"><br>Keyboard</td>
+  </tr>
+</table>
+
+Video frame: *Big Buck Bunny*, © Blender Foundation, [peach.blender.org](https://peach.blender.org), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+
 ## Install Liri Spark Watch (T-Watch Ultra only)
 
 1. Download `LiriSparkWatch-<version>-lilygo-t-watch-ultra.bin` from the [releases](https://github.com/LiriPlayer/liri-spark/releases) and compare its SHA-256.
