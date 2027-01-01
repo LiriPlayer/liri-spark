@@ -47,9 +47,10 @@ Video frame: *Big Buck Bunny*, © Blender Foundation, [peach.blender.org](https:
 
 **Experimental, work in progress.** The watch can notice movement in the room, and partly through a wall, from changes in Wi-Fi signals (CSI). Open it under WLAN › Bewegung and put the watch down.
 
+- **As a simple walk-through alert:** put the watch down in a room or hallway. When someone walks through, the screen shows it live, with a history of the last 60 seconds. There is no vibration or sound yet, so you have to look at the screen.
 - **Watch only:** it uses Wi-Fi routers nearby as transmitters, without logging in. False alarms are still possible.
 - **With an M5Stack StickS3 as transmitter:** more reliable in our first tests (10 of 10 walks through a door detected). Through a wall there were only two test rounds so far, with a weak signal. The firmware for the stick is not published yet.
-- It shows **that** something moves, not who or where, and no picture. Do not use it as an alarm or safety device.
+- It shows **that** something moves, not who or where, and no picture. It is not a security system: it can miss people or report movement when nobody is there.
 - Only use it in your own rooms or with the consent of the people there.
 
 Image: composed, with a real screenshot placed on the watch. Watch drawing from the [Meshtastic web flasher](https://github.com/meshtastic/web-flasher) (GPL-3.0, screen changed), StickS3 picture from the [Zephyr Project](https://github.com/zephyrproject-rtos/zephyr) (Apache-2.0). Not affiliated with LilyGO, M5Stack, Meshtastic or Zephyr.
