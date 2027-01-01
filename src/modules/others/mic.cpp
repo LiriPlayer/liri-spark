@@ -512,12 +512,22 @@ bool mic_record_wav_to_path(
     return ok;
 }
 
+#if __has_include(<ultra_ui.h>)
+void ultraToolTime(const char *,int,int,bool);
+int ultraTextWidth(const String &s);                                                  // display.cpp
+void ultraText(const String &s, int cx, int cy, int room, uint16_t ink, uint16_t bg);
+#endif
 void mic_record_app() {
 
     // ===== LAYOUT CONSTANTS =====
     const bool isTinyScreen = (tftHeight <= 150); // e.g. Cardputer: 135px tall
+#if __has_include(<ultra_ui.h>)
+    const int MARGIN = 32;        // M3: clear of the round corners, below the normal tool header
+    const int HEADER_HEIGHT = 75;
+#else
     const int MARGIN = (tftWidth > 200) ? 10 : 5;
     const int HEADER_HEIGHT = (tftHeight > 200) ? 35 : (isTinyScreen ? 22 : 25);
+#endif
     const int ITEM_HEIGHT = (tftHeight > 200) ? 30 : (isTinyScreen ? 18 : 22);
     const int ITEM_GAP = isTinyScreen ? 4 : 8;
     const int BUTTON_HEIGHT = (tftHeight > 200) ? 40 : (isTinyScreen ? 22 : 30);
@@ -582,6 +592,26 @@ void mic_record_app() {
         }
 
         // 3. DRAW CONTENT
+#if __has_include(<ultra_ui.h>)
+        {
+            const int cy = yPos + (itemIndex == ITEM_START ? BUTTON_HEIGHT : ITEM_HEIGHT) / 2;
+            if (itemIndex == ITEM_START) {
+                const uint16_t btn = isSelected ? TFT_RED : TFT_DARKGREY;
+                tft.fillRoundRect(MARGIN, yPos, tftWidth - 2 * MARGIN, BUTTON_HEIGHT, 16, btn);
+                ultraText("Aufnahme starten", tftWidth / 2, cy, tftWidth - 2 * MARGIN - 20, TFT_WHITE, btn);
+                return;
+            }
+            String gain = String(gain_value, 1) + "x";
+            gain.replace('.', ',');
+            const String name = itemIndex == ITEM_TIME ? "Dauer" : itemIndex == ITEM_GAIN ? "Verstärkung" : "Versteckt";
+            const String value = itemIndex == ITEM_TIME ? (time_seconds ? String(time_seconds) + " s" : String("Unbegrenzt"))
+                                 : itemIndex == ITEM_GAIN ? gain : String(stealth_enabled ? "Ein" : "Aus");
+            const int nw = ultraTextWidth(name) + 4, vw = ultraTextWidth(value) + 4;
+            ultraText(name, MARGIN + 8 + nw / 2, cy, nw, TFT_WHITE, bruceConfig.bgColor);
+            ultraText(value, tftWidth - MARGIN - 8 - vw / 2, cy, vw, isEdit && isSelected ? TFT_YELLOW : bruceConfig.priColor, bruceConfig.bgColor);
+            return;
+        }
+#endif
         int contentY = yPos + (ITEM_HEIGHT - TEXT_SIZE_LARGE * 8) / 2;
         int rightMargin = 15;
 
@@ -639,6 +669,9 @@ void mic_record_app() {
     // ===== INITIAL DESIGN (Only once) =====
     tft.fillScreen(bruceConfig.bgColor);
 
+#if __has_include(<ultra_ui.h>)
+    drawMainBorderWithTitle("Aufnehmen");
+#else
     // Header
     tft.fillRect(0, 0, tftWidth, HEADER_HEIGHT, bruceConfig.priColor);
     tft.setTextColor(bruceConfig.bgColor, bruceConfig.priColor);
@@ -653,6 +686,7 @@ void mic_record_app() {
         tft.setCursor(MARGIN, tftHeight - 15);
         tft.print("NAV: ^v | EDIT: Sel | REC: Start");
     }
+#endif
 
     // Draw all the elements for the first time
     for (int i = 0; i < NUM_ITEMS; i++) { drawItem(i, (i == selected_item), editing); }
@@ -784,6 +818,14 @@ void mic_record_app() {
             // Clean the screen completely
             tft.fillScreen(bruceConfig.bgColor);
 
+#if __has_include(<ultra_ui.h>)
+            drawMainBorderWithTitle("Aufnahme läuft");
+            String info = "Verstärkung " + String(gain_value, 1) + "x";
+            info.replace('.', ',');
+            ultraText(info, tftWidth / 2, 100, tftWidth - 60, TFT_WHITE, bruceConfig.bgColor);
+            ultraText(String(filename).substring(10), tftWidth / 2, 128, tftWidth - 60, TFT_WHITE, bruceConfig.bgColor);
+            ultraText("Mitte tippen: Stopp", tftWidth / 2, 164, tftWidth - 60, bruceConfig.priColor, bruceConfig.bgColor);
+#else
             // ===== HEADER RECORDING =====
             const int REC_HEADER_HEIGHT = (tftHeight > 200) ? 40 : 30;
             tft.fillRect(0, 0, tftWidth, REC_HEADER_HEIGHT, TFT_RED);
@@ -819,6 +861,7 @@ void mic_record_app() {
             // Stop instructions
             tft.setCursor(MARGIN, INFO_START_Y + 24);
             tft.print("Press SEL to stop");
+#endif
         }
 
         uint32_t max_ms = mic_config.record_time_ms;
@@ -870,6 +913,10 @@ void mic_record_app() {
                     if (String(timerStr) != lastTimerStr) {
                         lastTimerStr = String(timerStr);
 
+#if __has_include(<ultra_ui.h>)
+                        ultraToolTime(timerStr,TIMER_Y+12,-1,true);
+                        return true;
+#else
                         tft.fillRect(0, TIMER_Y - 5, tftWidth, TIMER_SIZE * 8 + 10, bruceConfig.bgColor);
 
                         tft.setTextSize(TIMER_SIZE);
@@ -878,6 +925,7 @@ void mic_record_app() {
                         tft.setCursor((tftWidth - timerWidth) / 2, TIMER_Y);
                         tft.print(timerStr);
 
+#endif
                         tft.setTextSize(TEXT_SIZE_SMALL);
                         tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
                         const char *label = (time_seconds == 0) ? "Elapsed" : "Elapsed / Total";
@@ -907,6 +955,12 @@ void mic_record_app() {
             Serial.println(" bytes");
 
             if (!stealth_enabled) {
+#if __has_include(<ultra_ui.h>)
+                const int seconds = (int)((millis() - startRecTime) / 1000);
+                drawMainBorderWithTitle("Gespeichert");
+                ultraText(String(filename).substring(10), tftWidth / 2, 110, tftWidth - 60, TFT_WHITE, bruceConfig.bgColor);
+                ultraText(String(out_bytes / 1024) + " KB · " + String(seconds) + " s", tftWidth / 2, 140, tftWidth - 60, bruceConfig.priColor, bruceConfig.bgColor);
+#else
                 tft.fillScreen(bruceConfig.bgColor);
 
                 tft.fillRect(0, 0, tftWidth, HEADER_HEIGHT, TFT_DARKGREEN);
@@ -947,6 +1001,7 @@ void mic_record_app() {
                 snprintf(durStr, sizeof(durStr), "%d", finalSec);
                 tft.print(durStr);
                 tft.print("s");
+#endif
 
                 delay(2500);
             }

@@ -2,6 +2,9 @@
 
 #include "core/display.h"
 #include "core/utils.h"
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_menu_state.h"
+#endif
 #include "modules/badusb_ble/ducky_typer.h"
 #include "modules/bjs_interpreter/interpreter.h"
 #include "modules/others/clicker.h"
@@ -15,6 +18,29 @@
 #endif
 
 void OthersMenu::optionsMenu() {
+#if __has_include(<ultra_ui.h>)
+    // E3c · «Werkzeuge»: Timer · Wecker · Mikrofon · QR-Codes · Liri · Mehr (Megalodon, USB-HID)
+    extern void ultraModuleExtras(const char *, std::vector<Option> &);
+    options = {{"Timer", [](){ Timer(); }}};
+    {
+        std::vector<Option> extra;
+        ultraModuleExtras("Others", extra);
+        if (!extra.empty()) options.push_back(extra[0]); // Wecker
+#if defined(HAS_MICROPHONE)
+        options.push_back({"Mikrofon", [this]() { micMenu(); }});
+#endif
+        options.push_back({"QR-Codes", qrcode_menu});
+        { extern void ultraCableMenu(); options.push_back({"Kabel", []() { ultraCableMenu(); }}); }   // S21, ultra_shortcuts.inc
+        for (size_t i = 1; i < extra.size(); ++i) options.push_back(extra[i]); // Liri
+        options.push_back({"Megalodon", shark_setup});
+#if !defined(LITE_VERSION)
+        options.push_back({"BadUSB & HID", [this]() { badUsbHidMenu(); }});
+#endif
+    }
+    addOptionToMainMenu();
+    loopOptions(options, MENU_TYPE_SUBMENU, "Werkzeuge");
+    return;
+#endif
     options = {
         {"QRCodes",      qrcode_menu                  },
         {"Megalodon",    shark_setup                  },
@@ -53,13 +79,31 @@ void OthersMenu::badUsbHidMenu() {
         {"USB U2F",      u2f_setup                                },
 #endif
 
+#if !__has_include(<ultra_ui.h>) // the footer goes back; this row opened the parent a second time
         {"Back",         [this]() { optionsMenu(); }              },
+#endif
     };
 
+#if __has_include(<ultra_ui.h>)
+    { extern void ultraStayInMenu(const char *); ultraStayInMenu("BadUSB & HID"); }
+#else
     loopOptions(options, MENU_TYPE_SUBMENU, "BadUSB & HID");
+#endif
 }
 
 void OthersMenu::micMenu() {
+#if __has_include(<ultra_ui.h>)
+    // E3c: Spektrum · Aufnahme · Aufnahmen; stays open after a list/tool (Back = where you came from)
+    extern void ultraModuleExtras(const char *, std::vector<Option> &);
+    int index = 0;
+    while (!(returnToMenu && ultraUnwind())) {
+        std::vector<Option> o = {{"Spectrum", mic_test}, {"Record", mic_record_app}};
+        ultraModuleExtras("Mic", o);
+        index = loopOptions(o, MENU_TYPE_SUBMENU, "Microphone", index);
+        if (index < 0) break;
+    }
+    return;
+#endif
     options = {
 #if defined(HAS_MICROPHONE)
         {"Spectrum", mic_test                   },

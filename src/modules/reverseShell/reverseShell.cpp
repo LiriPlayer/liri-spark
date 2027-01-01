@@ -1,70 +1,26 @@
 #if !defined(LITE_VERSION)
 #include "core/display.h"
 #include "core/wifi/wifi_common.h"
-#include <AsyncTCP.h>
 #include <DNSServer.h>
-#include <ESPAsyncWebServer.h>
+#include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiClient.h>
 
+// 23.12.2026 (Weg C): WebSocket/AsyncWebServer -> synchroner WebServer + /exec.
+// Der Shell-Client haengt per TCP an Port 23; das Web-Frontend schickte den Befehl
+// bisher ueber ws://.../ws. WS wurde nur als Frage->Antwort genutzt (Befehl rein,
+// <=3 s Ausgabe sammeln, 1x zurueck) -> ersetzt durch HTTP GET /exec?cmd=...
+// Damit faellt der letzte AsyncTCP/ESPAsyncWebServer-Nutzer weg (Flash/RAM-Gewinn),
+// gleiche WebServer-Klasse wie Evil Portal (S6) und WebUI (S7). NetworkServer::begin()
+// setzt SO_REUSEADDR -> Port 80 nach stop() sofort wieder frei (kein ERR_USE/-8).
+
 void ReverseShell() {
-    AsyncWebServer webServer(80);
-    AsyncWebSocket ws("/ws");
+    WebServer webServer(80);
     DNSServer dnsServer;
     IPAddress apGateway(192, 168, 4, 1);
     WiFiServer tcpServer(23);
     WiFiClient tcpClient;
     bool shellConnected = false;
-    bool wsConnected = false;
-    // Command handed from the async WS callback to the main loop
-    // (no blocking I/O inside the AsyncTCP task).
-    String pendingCmd;
-    uint32_t pendingClientId = 0;
-    volatile bool hasPending = false;
-
-    // ── WebSocket Event Handler ────────────────────────────────
-    auto onWsEvent = [&](AsyncWebSocket *server,
-                         AsyncWebSocketClient *client,
-                         AwsEventType type,
-                         void *arg,
-                         uint8_t *data,
-                         size_t len) {
-        switch (type) {
-            case WS_EVT_CONNECT:
-                wsConnected = true;
-                client->text("Connected to BruceShell!\r\n");
-                break;
-
-            case WS_EVT_DISCONNECT: wsConnected = false; break;
-
-            case WS_EVT_DATA:
-                if (shellConnected && tcpClient) {
-                    // WS frames are not NUL-terminated: honour len
-                    String cmd = String((const char *)data, len);
-                    cmd.trim();
-                    if (cmd.length() > 0) {
-                        if (hasPending) {
-                            client->text("Busy: previous command still running.\r\n");
-                        } else {
-                            pendingCmd = cmd;
-                            pendingClientId = client->id();
-                            hasPending = true; // set last: main loop reads after this
-                        }
-                    }
-                } else {
-                    client->text("Error: No shell connected.\r\n");
-                }
-                break;
-
-            case WS_EVT_ERROR:
-                // Handle error silently
-                break;
-
-            default:
-                // Handle error silently
-                break;
-        }
-    };
 
     // ── Setup ──────────────────────────────────────────────────
     tft.fillScreen(bruceConfig.bgColor);
@@ -95,11 +51,8 @@ void ReverseShell() {
     tcpServer.begin();
     tft.println("TCP server started on port 23.");
 
-    // ── Web Interface ──────────────────────────────────────────
-    ws.onEvent(onWsEvent);
-    webServer.addHandler(&ws);
-
-    webServer.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
+    // ── Web Interface (synchron, /exec statt WebSocket) ─────────
+    webServer.on("/", HTTP_GET, [&webServer]() {
         String html = R"rawliteral(
             <!DOCTYPE html>
             <html>
@@ -120,7 +73,7 @@ void ReverseShell() {
             </head>
             <body>
                 <div class="container">
-                    <h1>🔴 BruceShell <span id="statusDot" class="status offline"></span> <span id="statusText">Offline</span></h1>
+                    <h1>🔴 BruceShell <span id="statusDot" class="status offline"></span> <span id="statusText">Idle</span></h1>
                     <p>IP: 192.168.4.1 | Port: 23</p>
                     <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                         <input type="text" id="cmd" placeholder="Enter command..." onkeyup="if(event.keyCode==13) sendCommand();" autofocus>
@@ -128,29 +81,26 @@ void ReverseShell() {
                         <button onclick="clearOutput();">Clear</button>
                     </div>
                     <div id="output">~ BruceShell\n~ Connected: Waiting for shell...</div>
-                    <div class="footer">Connect via WebSocket ws://192.168.4.1/ws</div>
+                    <div class="footer">Shell connects via TCP 192.168.4.1:23</div>
                 </div>
                 <script>
-                    var ws = new WebSocket('ws://192.168.4.1/ws');
-                    ws.onopen = function() {
-                        document.getElementById('statusDot').className = 'status online';
-                        document.getElementById('statusText').innerText = 'Online';
-                    };
-                    ws.onclose = function() {
-                        document.getElementById('statusDot').className = 'status offline';
-                        document.getElementById('statusText').innerText = 'Offline';
-                    };
-                    ws.onmessage = function(e) {
-                        document.getElementById('output').innerText += e.data;
-                        document.getElementById('output').scrollTop = document.getElementById('output').scrollHeight;
-                    };
+                    function setStatus(on) {
+                        document.getElementById('statusDot').className = on ? 'status online' : 'status offline';
+                        document.getElementById('statusText').innerText = on ? 'Online' : 'Offline';
+                    }
                     function sendCommand() {
                         var cmd = document.getElementById('cmd').value;
-                        if (cmd) {
-                            ws.send(cmd + '\n');
-                            document.getElementById('cmd').value = '';
-                            document.getElementById('cmd').focus();
-                        }
+                        if (!cmd) return;
+                        document.getElementById('cmd').value = '';
+                        document.getElementById('cmd').focus();
+                        var out = document.getElementById('output');
+                        fetch('/exec?cmd=' + encodeURIComponent(cmd)).then(function(r) {
+                            setStatus(r.ok);
+                            return r.text();
+                        }).then(function(t) {
+                            out.innerText += t;
+                            out.scrollTop = out.scrollHeight;
+                        }).catch(function() { setStatus(false); });
                     }
                     function clearOutput() {
                         document.getElementById('output').innerText = '';
@@ -159,19 +109,46 @@ void ReverseShell() {
             </body>
             </html>
         )rawliteral";
-        request->send(200, "text/html", html);
+        webServer.send(200, "text/html", html);
+    });
+
+    // Browser-Befehl: GET /exec?cmd=... -> an TCP-Shell weiter, <=3 s Ausgabe sammeln,
+    // als Text zurueck. Laeuft synchron im handleClient()-Kontext (Haupt-Loop) -> kein
+    // AsyncTCP-Handoff mehr. Nur Mini-Shell/kurze Ausgaben -> Blockieren <=3 s ist ok.
+    webServer.on("/exec", HTTP_GET, [&webServer, &tcpClient, &shellConnected]() {
+        String cmd = webServer.arg("cmd");
+        cmd.trim();
+        if (cmd.length() == 0) {
+            webServer.send(400, "text/plain", "Empty command.\r\n");
+            return;
+        }
+        if (!(shellConnected && tcpClient)) {
+            webServer.send(503, "text/plain", "Error: No shell connected.\r\n");
+            return;
+        }
+        tcpClient.println(cmd);
+        String output = "";
+        unsigned long timeout = millis() + 3000;
+        while (millis() < timeout) {
+            if (tcpClient.available()) { output += tcpClient.readString(); }
+            if (output.endsWith("\n> ") || output.endsWith("\n$ ") || output.endsWith("\n# ")) { break; }
+            if (check(EscPress)) { break; }
+            delay(10);
+        }
+        if (output.length() == 0) output = "[Command executed, no output]\r\n";
+        webServer.send(200, "text/plain", output);
     });
 
     webServer.begin();
     tft.println("Web server started on port 80!");
-    tft.println("WebSocket server started on /ws");
+    tft.println("Open http://192.168.4.1/ in a browser");
 
     dnsServer.start(53, "*", apGateway);
 
     // ── Main Loop ──────────────────────────────────────────────
     while (true) {
         dnsServer.processNextRequest();
-        ws.cleanupClients();
+        webServer.handleClient(); // synchroner Server muss gepumpt werden
 
         if (!shellConnected) {
             tcpClient = tcpServer.accept();
@@ -190,39 +167,11 @@ void ReverseShell() {
             tcpClient.stop();
         }
 
-        bool escPressed = false;
-        if (hasPending) {
-            String cmd = pendingCmd;
-            uint32_t clientId = pendingClientId;
-            String output = "";
-            if (shellConnected && tcpClient) {
-                tcpClient.println(cmd);
-                unsigned long timeout = millis() + 3000;
-                while (millis() < timeout) {
-                    if (tcpClient.available()) { output += tcpClient.readString(); }
-                    if (output.endsWith("\n> ") || output.endsWith("\n$ ") || output.endsWith("\n# ")) {
-                        break;
-                    }
-                    if (check(EscPress)) {
-                        escPressed = true;
-                        break;
-                    }
-                    delay(10);
-                }
-                if (output.length() == 0) output = "[Command executed, no output]\r\n";
-            } else {
-                output = "Error: No shell connected.\r\n";
-            }
-            ws.text(clientId, output);
-            hasPending = false;
-        }
-
-        if (escPressed || check(EscPress)) {
+        if (check(EscPress)) {
             tft.println("Exiting reverse shell server...");
             tcpClient.stop();
             tcpServer.stop();
-            ws.closeAll();
-            webServer.end();
+            webServer.stop(); // Port 80 sofort frei (SO_REUSEADDR)
             dnsServer.stop();
             // Free the AP's RAM (otherwise BLE features fail with Low RAM later)
             wifiDisconnect();

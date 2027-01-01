@@ -207,7 +207,9 @@ void dual_band_analyzer_setup() {
     tft.fillScreen(bruceConfig.bgColor);
 
     while (!returnToMenu) {
-        if (check(EscPress)) {
+        // The drawn "< BACK" sits top-left (reads as Prev); "OK" (Sel) exits too,
+        // so leaving no longer depends on the invisible Esc zone top-right.
+        if (check(EscPress) || check(PrevPress) || check(SelPress)) {
             returnToMenu = true;
             break;
         }
@@ -239,7 +241,7 @@ void dual_band_analyzer_setup() {
 
         uint32_t pauseStarted = millis();
         while (millis() - pauseStarted < 250) {
-            if (check(EscPress)) {
+            if (check(EscPress) || check(PrevPress) || check(SelPress)) {
                 returnToMenu = true;
                 break;
             }

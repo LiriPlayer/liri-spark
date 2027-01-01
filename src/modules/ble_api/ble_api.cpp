@@ -1,5 +1,8 @@
 #if !defined(LITE_VERSION)
 #include "ble_api.hpp"
+#if __has_include(<ultra_ui.h>)
+#include "modules/lora/ultra_mc_phone.h"
+#endif
 #include <NimBLEDevice.h>
 #include "modules/ble/ble_p4_compat.h"
 #include <core/USBSerial/USBSerial.h>
@@ -28,6 +31,9 @@ public:
 };
 
 void BLE_API::setup() {
+#if __has_include(<ultra_ui.h>)
+    UltraPhone::yield(); // the MeshCore phone link uses the same Bluetooth stack
+#endif
     NimBLEDevice::init("Bruce");
     NimBLEDevice::setPower(ESP_PWR_LVL_P9); // 9 dBm, tweak if you want
 

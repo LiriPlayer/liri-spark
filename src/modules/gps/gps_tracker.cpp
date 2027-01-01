@@ -7,6 +7,9 @@
  */
 
 #include "gps_tracker.h"
+#if __has_include(<ultra_ui.h>) && !defined(LITE_VERSION)
+#include "modules/lora/ultra_meshcore.h"
+#endif
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "core/sd_functions.h"
@@ -36,7 +39,7 @@ void GPSTracker::setup() {
     hal_pmic_enable_otg();
 #endif
     display_banner();
-    padprintln("Initializing...");
+    padprintln("Starte ...");
 
 #ifdef ULTRA_SESSION
     RunningActivity live(Activity::Tracker);
@@ -55,13 +58,13 @@ bool GPSTracker::begin_gps() {
     );
 
     int count = 0;
-    padprintln("Waiting for GPS data");
+    padprintln("Warte auf GPS-Daten");
     while (GPSserial.available() <= 0) {
         if (check(EscPress)) {
             end();
             return false;
         }
-        displayTextLine("Waiting GPS: " + String(count) + "s");
+        displayTextLine("Warte auf GPS: " + String(count) + "s");
 #ifdef ULTRA_SESSION
         ultraToolStatus("warte auf Daten");
 #endif
@@ -102,11 +105,11 @@ void GPSTracker::loop() {
             while (GPSserial.available() > 0) gps.encode(GPSserial.read());
 
             if (gps.location.isUpdated()) {
-                padprintln("GPS location updated");
+                padprintln("Position neu");
                 set_position();
                 add_coord();
             } else {
-                padprintln("GPS location not updated");
+                padprintln("Noch keine neue Position");
                 dump_gps_data();
 
                 if (filename == "" && gps.date.year() >= CURRENT_YEAR && gps.date.year() < CURRENT_YEAR + 5)
@@ -114,10 +117,10 @@ void GPSTracker::loop() {
             }
         } else {
             if (count > 5) {
-                displayError("GPS not Found!");
+                displayError("GPS nicht gefunden");
                 return end();
             }
-            padprintln("No GPS data available");
+            padprintln("Keine GPS-Daten");
             count++;
         }
 
@@ -133,6 +136,9 @@ void GPSTracker::loop() {
 void GPSTracker::set_position() {
     double lat = gps.location.lat();
     double lng = gps.location.lng();
+#if __has_include(<ultra_ui.h>) && !defined(LITE_VERSION)
+    if (gps.location.isValid()) UltraMC::setFix(lat, lng);   // MeshCore: distance to the relays
+#endif
 
     if (initial_position_set) distance += gps.distanceBetween(cur_lat, cur_lng, lat, lng);
     else initial_position_set = true;
@@ -142,13 +148,13 @@ void GPSTracker::set_position() {
 }
 
 void GPSTracker::display_banner() {
-    drawMainBorderWithTitle("GPS Tracker");
+    drawMainBorderWithTitle("GPS-Tracker");
     padprintln("");
 
     if (gpsCoordCount > 0) {
-        padprintln("File: " + filename.substring(0, filename.length() - 4), 2);
-        padprintln("GPS Coordinates: " + String(gpsCoordCount), 2);
-        padprintf(2, "Distance: %.2fkm\n", distance / 1000);
+        padprintln("Datei: " + filename.substring(0, filename.length() - 4), 2);
+        padprintln("Punkte: " + String(gpsCoordCount), 2);
+        padprintf(2, "Strecke: %.2f km\n", distance / 1000);
     }
 
     padprintln("");
@@ -156,12 +162,12 @@ void GPSTracker::display_banner() {
 
 void GPSTracker::dump_gps_data() {
     if (!date_time_updated && (!gps.date.isUpdated() || !gps.time.isUpdated())) {
-        padprintln("Waiting for valid GPS data");
+        padprintln("Warte auf Satelliten");
         return;
     }
     date_time_updated = true;
-    padprintf(2, "Date: %02d-%02d-%02d\n", gps.date.year(), gps.date.month(), gps.date.day());
-    padprintf(2, "Time: %02d:%02d:%02d\n", gps.time.hour(), gps.time.minute(), gps.time.second());
+    padprintf(2, "Datum: %02d-%02d-%02d\n", gps.date.year(), gps.date.month(), gps.date.day());
+    padprintf(2, "Zeit: %02d:%02d:%02d\n", gps.time.hour(), gps.time.minute(), gps.time.second());
     padprintf(2, "Sat:  %d\n", gps.satellites.value());
     padprintf(2, "HDOP: %.2f\n", gps.hdop.hdop());
 }
@@ -224,7 +230,7 @@ void GPSTracker::add_final_file_data() {
 void GPSTracker::add_coord() {
     FS *fs;
     if (!getFsStorage(fs)) {
-        padprintln("Storage setup error");
+        padprintln("Kein Speicher");
         returnToMenu = true;
         return;
     }
@@ -238,7 +244,7 @@ void GPSTracker::add_coord() {
     File file = (*fs).open("/BruceGPS/" + filename, is_new_file ? FILE_WRITE : FILE_APPEND);
 
     if (!file) {
-        padprintln("Failed to open file for writing");
+        padprintln("Datei nicht gespeichert");
         returnToMenu = true;
         return;
     }

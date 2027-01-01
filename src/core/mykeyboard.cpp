@@ -1,3 +1,5 @@
+#include "ultra_german.h"
+#include "ultra_kb_text.h"
 #include "mykeyboard.h"
 #if __has_include(<ultra_ui.h>)
 #include <ultra_ui.h>
@@ -84,7 +86,7 @@ const int azerty_keyboard_height = 4;
 char azerty_keyset[azerty_keyboard_height][azerty_keyboard_width][2] = {
     // Row 1: numbers / symbols
     {{'1', '&'},
-     {'2', '\xc3'}, // é
+     {'2', '\xe9'}, // é
      {'3', '"'},
      {'4', '\''},
      {'5', '('},
@@ -252,8 +254,38 @@ void inputLockInit() {
     if (inputLock_ == nullptr) inputLock_ = xSemaphoreCreateRecursiveMutexStatic(&inputLockStorage);
 }
 
+#if defined(GUITION_AUTO_CANVAS)
+// eigen B5: the order is always input lock -> display lock (setBrightness/wakeUpScreen run under the input
+// lock). A task that waits here while it holds the display lock can hang the watch for good. "nav locks" lists
+// such places (code addresses).
+static void *volatile lockOdd[8] = {};
+static volatile uint32_t lockOddCount = 0;
+static void lockOrder(void *from) {
+    if (!canvasLockedByMe() || xSemaphoreGetMutexHolder(inputLock_) == xTaskGetCurrentTaskHandle()) return;
+    lockOddCount = lockOddCount + 1;
+    for (auto &slot : lockOdd) {
+        if (slot == from) return;
+        if (!slot) { slot = from; return; }
+    }
+}
+void inputLockReport() {
+    Serial.printf("[Locks] display->input %lu", (unsigned long)lockOddCount);
+    for (auto slot : lockOdd) if (slot) Serial.printf(" %p", slot);
+    Serial.println();
+}
+#else
+static void lockOrder(void *) {}
+void inputLockReport() {}
+#endif
+
 void inputLock() {
-    if (inputLock_ != nullptr) xSemaphoreTakeRecursive(inputLock_, portMAX_DELAY);
+    if (inputLock_ == nullptr) return;
+    lockOrder(__builtin_return_address(0));
+    xSemaphoreTakeRecursive(inputLock_, portMAX_DELAY);
+}
+
+bool inputTryLock(uint32_t ms) {
+    return inputLock_ == nullptr || xSemaphoreTakeRecursive(inputLock_, pdMS_TO_TICKS(ms)) == pdTRUE;
 }
 
 void inputUnlock() {
@@ -391,7 +423,11 @@ bool handleDelete(String &current_text, int &cursor_x, int &cursor_y) {
 bool handleCharacterAdd(
     String &current_text, char character, int &cursor_x, int &cursor_y, const int max_size, bool mask_input
 ) {
+#ifdef ULTRA_ROUNDED_UI
+    if (UltraKb::bytes(current_text) + ((uint8_t)character < 0x80 ? 1 : 2) > max_size) return false; // M7: the caller gets UTF-8
+#else
     if (current_text.length() >= max_size) return false;
+#endif
 
     current_text += character;
 #ifndef ULTRA_ROUNDED_UI
@@ -410,7 +446,11 @@ bool handleCharacterAdd(
 
 /// Handles adding space to the text string
 bool handleSpaceAdd(String &current_text, const int max_size) {
+#ifdef ULTRA_ROUNDED_UI
+    if (UltraKb::bytes(current_text) >= max_size) return false;
+#else
     if (current_text.length() >= max_size) return false;
+#endif
     current_text += ' ';
     return true;
 }
@@ -469,6 +509,16 @@ String generalKeyboard(
     String current_text, int max_size, String textbox_title, char keys[KeyboardHeight][KeyboardWidth][2],
     bool mask_input = false
 ) {
+#ifdef ULTRA_ROUNDED_UI
+    textbox_title = UltraGerman::say(textbox_title.c_str());
+    extern String ultraSparkKeyboard(String,int,String,bool,int);
+    touchPoint.Clear();
+    String typed = ultraSparkKeyboard(current_text,max_size,textbox_title,mask_input,
+                                      KeyboardWidth==4?(KeyboardHeight==3?2:1):0);
+    touchPoint.Clear();
+    resetTftDisplay();
+    return typed;
+#else
     max_FM_size = tftWidth / (LW * FM) - 1;
     max_FP_size = tftWidth / (LW)-2;
     resetTftDisplay();
@@ -655,7 +705,7 @@ String generalKeyboard(
             tft.setTextDatum(TL_DATUM);
             tft.setTextSize(FP);
             tft.setTextColor(fg, bg);
-            const String count = String(current_text.length()) + "/" + String(max_size);
+            const String count = String(UltraKb::bytes(current_text)) + "/" + String(max_size);
             const int headerW = tftWidth - 2 * UltraUI::statusInset;
             tft.fillRect(UltraUI::statusInset, 12, headerW, 18, bg);
             const int titleW = headerW - (int(count.length()) + 1) * LW * FP;
@@ -665,15 +715,20 @@ String generalKeyboard(
                            UltraUI::statusInset, 12 + (FP - titleSize) * LH / 2);
             tft.setTextSize(FP);
             tft.drawRightString(count, tftWidth - UltraUI::statusInset, 12, 1);
-            const char *labels[] = {"OK", caps ? "ab" : "A@", "<-", "_", "Ex",
-                                    direction ? "R/D" : "L/U", show_password ? "Hide" : "Show"};
+            const char *labels[] = {"OK", caps ? "abc" : "ABC", "<-", "Leer", "Esc",
+#if HAS_1_BUTTON
+                                    direction ? "> v" : "< ^",
+#endif
+                                    show_password ? "Zu" : "Auf"};
             for (int i = 0; i < buttons_number; i++) {
                 const auto &b = box_list[buttons_start_index + i];
                 const bool on = (x == i && y == -1) || (i == 1 && caps);
                 tft.fillRoundRect(b.x + 1, b.y, b.w - 2, b.h, 6, on ? accent : bg);
                 tft.drawRoundRect(b.x + 1, b.y, b.w - 2, b.h, 6, accent);
                 tft.setTextColor(on ? bg : fg);
-                tft.drawCentreString(labels[i], b.x + b.w / 2, b.y + (b.h - LH * FP) / 2, 1);
+                tft.setTextSize(strlen(labels[i])*LW*FP>b.w-4?1:FP);
+                tft.drawCentreString(labels[i],b.x+b.w/2,b.y+(b.h-LH*(strlen(labels[i])*LW*FP>b.w-4?1:FP))/2,1);
+                tft.setTextSize(FP);
             }
             // Keep the end of long input visible. Reserve a separate preview slot
             // so a rapid second tap never lands under an overlay.
@@ -685,14 +740,14 @@ String generalKeyboard(
             tft.drawRoundRect(16, textbox_y, fieldW, 46, 7, accent);
             tft.setTextSize(size);
             tft.setTextColor(fg);
-            tft.drawString(visible_text.substring(from), 22, textbox_y + (46 - LH * size) / 2);
+            tft.drawString(UltraKb::shown(visible_text.substring(from)), 22, textbox_y + (46 - LH * size) / 2);
             const int px = tftWidth - 72;
             tft.fillRect(px, textbox_y, 56, 46, bg);
             if (preview.glyph) {
                 tft.fillRoundRect(px, textbox_y, 56, 46, 9, accent);
                 tft.setTextSize(5);
                 tft.setTextColor(bg);
-                panel.drawCentreString(String(preview.glyph), px + 28, textbox_y + 4, 1);
+                panel.drawCentreString(String(UltraKb::glyph(preview.glyph)), px + 28, textbox_y + 4, 1);
             }
             tft.setTextSize(FM);
             // Restore the previous cell locally. The control row (including
@@ -700,8 +755,9 @@ String generalKeyboard(
             if (lastLit >= 0 && lastLit < keyboard_boxes && lastLit != preview.key) {
                 const auto &b = box_list[lastLit];
                 panel.fillRect(b.x, b.y, b.w, b.h, bg);
+                panel.drawRoundRect(b.x+1,b.y+2,b.w-2,b.h-4,7,getColorVariation(accent));
                 panel.setTextColor(fg);
-                panel.drawCentreString(String(caps ? b.key_sh : b.key), b.x + b.w / 2,
+                panel.drawCentreString(String(UltraKb::glyph(caps ? b.key_sh : b.key)), b.x + b.w / 2,
                                        b.y + (b.h - LH * FM) / 2, 1);
             }
             for (int i = 0; i < keyboard_boxes; ++i) {
@@ -710,8 +766,9 @@ String generalKeyboard(
                 if (!gridDirty && last_caps == caps && !selected && !(col == old_x && row == old_y)) continue;
                 const auto &b = box_list[i];
                 tft.fillRect(b.x, b.y, b.w, b.h, selected ? fg : bg);
+                tft.drawRoundRect(b.x+1,b.y+2,b.w-2,b.h-4,7,getColorVariation(accent));
                 tft.setTextColor(selected ? bg : fg);
-                tft.drawCentreString(String(caps ? b.key_sh : b.key), b.x + b.w / 2,
+                tft.drawCentreString(String(UltraKb::glyph(caps ? b.key_sh : b.key)), b.x + b.w / 2,
                                      b.y + (b.h - LH * FM) / 2, 1);
             }
             if (preview.key >= 0 && preview.key < box_count) {
@@ -723,7 +780,7 @@ String generalKeyboard(
                 panel.drawRoundRect(cx - w / 2, cy - h / 2, w, h, 6, fg);
                 panel.setTextColor(bg);
                 panel.setTextSize(font);
-                panel.drawCentreString(String(preview.glyph), cx, cy - LH * font / 2, 1);
+                panel.drawCentreString(String(UltraKb::glyph(preview.glyph)), cx, cy - LH * font / 2, 1);
                 panel.setTextSize(FM);
             }
             lastLit = preview.key;
@@ -1564,6 +1621,7 @@ String generalKeyboard(
     resetTftDisplay();
 
     return current_text;
+#endif
 }
 
 /// Opens a simple option menu to select the keyboard layout/language.
@@ -1588,9 +1646,16 @@ void setKeyboardLanguage() {
         {"Back",              []() {}},
     };
 
+#if __has_include(<ultra_ui.h>)
+    const int now = bruceConfig.keyboardLang == "AZERTY" ? 1 : bruceConfig.keyboardLang == "QWERTZ" ? 2 : 0;
+    langOptions[now].selected = true;
+    langOptions.pop_back(); // the footer goes back
+    loopOptions(langOptions, MENU_TYPE_SUBMENU, "Tastatur", now);
+#else
     // Show current selection in the title
     String title = String("Keyboard: ") + bruceConfig.keyboardLang;
     loopOptions(langOptions, MENU_TYPE_SUBMENU, title.c_str());
+#endif
 }
 
 /// This calls the keyboard. The keyset is chosen based on bruceConfig.keyboardLang.
@@ -1631,8 +1696,14 @@ String num_keyboard(const String &current_text, int max_size, const String &text
 }
 
 void powerOff() { displayWarning("Not available", true); }
+#if __has_include(<ultra_ui.h>)
+extern void ultraPanelOff();
+#endif
 void goToDeepSleep() {
 #if DEEPSLEEP_WAKEUP_PIN >= 0
+#if __has_include(<ultra_ui.h>)
+    ultraPanelOff();
+#endif
 
 #if SOC_PM_SUPPORT_EXT0_WAKEUP
     esp_sleep_enable_ext0_wakeup((gpio_num_t)DEEPSLEEP_WAKEUP_PIN, DEEPSLEEP_PIN_ACT);

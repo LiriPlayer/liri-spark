@@ -8,32 +8,38 @@ static void rememberModules(int selected){
     modules.reserve(options.size());
     for(const auto &item:options) modules.emplace_back(item.label,[](){});
 }
+static String barText(String s){ // UTF-8 -> code page of the bitmap font
+    static const char *const from[]={"ä","ö","ü","Ä","Ö","Ü","ß"};
+    static const char *const to[]={"\x84","\x94","\x81","\x8e","\x99","\x9a","\xe1"};
+    for(int i=0;i<7;i++) s.replace(from[i],to[i]);
+    return s;
+}
 static void sessionBar(const char *name,const char *status,int mode,int hold){
     const int w=tftWidth,y=UltraUI::navTop(tftHeight),h=UltraUI::navHeight;
     const int x=LiveUI::edge(w),right=w-x;
     const auto &p=SparkUI::menu();
-    const uint16_t body=SparkUI::current().menu?p.surface:0x18E3, red=0xf9e7;
+    const uint16_t body=p.surface, red=0xf9e7;
     tft.fillRoundRect(34,y,w-68,h,h/2,body);
     tft.drawRoundRect(34,y,w-68,h,h/2,p.focus);
     const int left=(34+x)/2+3;
     tft.fillRoundRect(left-8,y+8,16,14,3,red);
-    text("Stopp",left,y+29,2,white);
+    ultraText("Stopp",left,y+35,76,white,body);
     const int end=w-left;
     if(mode==LiveUI::modules){
         for(int i=-1;i<=1;i++) tft.fillCircle(end+i*10,y+15,3,p.accent);
-        text("Mehr",end,y+29,2,white);
+        ultraText("Mehr",end,y+35,76,white,body);
     }else{
         ultraText("Zurück",end,y+27,76,p.accent,body);
     }
     const bool showHold=hold>=0 && hold<=1000;
     tft.fillRoundRect(x,y+4,right-x,h-8,20,p.focus);
     const int limit=(right-x-22)/12;
-    String title=name, line=status;
+    String title=barText(name), line=barText(status);
     if(title.length()>limit) title=title.substring(0,limit-2)+"..";
     if(line=="Halten = beenden") line="1,2 s halten";
     if(showHold) line="Halten...";
     if(hold>1000){
-        ultraText(line,w/2,y+27,right-x-16,black,p.focus);
+        ultraText(status,w/2,y+27,right-x-16,black,p.focus);
     }else{
         if(line.length()>limit) line=line.substring(0,limit-2)+"..";
         text(title,w/2,y+9,2,black);

@@ -884,7 +884,7 @@ void ducky_setup(HIDInterface *&hid, bool ble) {
     options.push_back({"LittleFS", [&]() { fs = &LittleFS; }});
     options.push_back({"Main Menu", [&]() { fs = nullptr; }});
 
-    loopOptions(options);
+    if (loopOptions(options) < 0) fs = nullptr; // M5: cancelled
 
     if (fs != nullptr) {
         bad_script = loopSD(*fs, true);
@@ -2332,7 +2332,7 @@ void MediaCommands(HIDInterface *hid, bool ble) {
         addOptionToMainMenu();
         index = loopOptions(options, index);
         hid->releaseAll();
-        if (!returnToMenu) goto reMenu;
+        if (!returnToMenu && index >= 0) goto reMenu; // L3: Zurück/Esc (-1) leaves, a ran entry re-shows
     }
 
     safeCleanupDuckyBLE(hid);

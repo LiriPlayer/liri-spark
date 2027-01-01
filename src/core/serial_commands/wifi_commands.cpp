@@ -1,4 +1,5 @@
 #include "wifi_commands.h"
+#include "core/radio_mem.h"
 #include "core/wifi/webInterface.h"
 #include "core/wifi/wifi_common.h" //to return MAC addr
 #include <globals.h>
@@ -31,6 +32,10 @@ uint32_t wifiCallback(cmd *c) {
         if (wifiConnected) {
             serialDevice->println("Wifi already connected");
             return true;
+        }
+        if (!radioHasMemForWifi()) { // here, without an error box that waits for a key
+            serialDevice->println(radioLowRamError("Low RAM: free BLE/SD"));
+            return false;
         }
         if (wifiConnecttoKnownNet()) return true;
         wifiDisconnect();

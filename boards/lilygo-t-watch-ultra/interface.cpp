@@ -10,6 +10,7 @@
 #include <globals.h>
 #include "core/ultra_menu_state.h"
 #include "core/ultra_activity.h"
+#include "core/ultra_raw.h"
 #include <interface.h>
 
 // GPIO expander (XL9555, register-compatible with the PCA9555)
@@ -35,7 +36,29 @@ int ultraDischargePercent() {
     if(a<0 || b<0 || (a&0x20) || (b>>5)!=2 || percent<1 || percent>100) return -1;
     return percent;
 }
+// US1: power on the USB socket (PC or charger). 1 yes, 0 no, -1 chip did not answer.
+int ultraCable() {
+    inputLock();
+    const int a=PPM.readRegister(XPOWERS_AXP2101_STATUS1);
+    const int b=PPM.readRegister(XPOWERS_AXP2101_STATUS2);
+    inputUnlock();
+    return a<0 || b<0 ? -1 : (a&0x20) && !(b&0x08);
+}
 extern volatile int ultraDragX, ultraDragY;
+extern volatile bool ultraSwipeVertical;
+#include <atomic>
+// A3 module drag: 0 none, 1 finger resting, 2 taken by the menu, 3 released, 4 cancelled.
+// While taken, the release makes neither tap nor page change.
+std::atomic<int> ultraGrab{0};
+volatile uint32_t ultraGrabAt = 0;
+volatile int ultraGrabX = 0, ultraGrabY = 0, ultraFingerX = 0, ultraFingerY = 0;
+volatile bool ultraFingerDown = false; // eigen A10 (#8): a finger is on the glass right now
+static void ultraGrabEnd(int taken) {
+    int s = 2;
+    if (ultraGrab.compare_exchange_strong(s, taken)) return;
+    s = 1;
+    ultraGrab.compare_exchange_strong(s, 0);
+}
 static bool liftPmu = false;
 // ALDO4 is dedicated to BHI260AP on the Ultra. Read the register back
 // explicitly so an I2C failure cannot be mistaken for "off".
@@ -50,6 +73,7 @@ bool ultraLiftPower(bool on) {
     return ok;
 }
 static bool powerKeyReady = false, hapticReady = false;
+static bool hapticNews = false; static uint32_t hapticNewsEnd = 0; // FF17: other waveform is loaded
 static constexpr int kUltraPmuInt = 7; // AXP2101 interrupt, active low
 
 // GPIOs (https://wiki.lilygo.cc/products/t-watch-series/t-watch-ultra/)
@@ -282,11 +306,23 @@ void _post_setup_gpio() {
 ** Function name: getBattery()
 ** Description:   Delivers the battery value from 1-100
 ***************************************************************************************/
-int getBattery() {
-    inputLock(); // serialize AXP register selection and read with POWER handling
-    int percent = PPM.getBatteryPercent();
+uint16_t ultraBatteryMillivolt() {
+    inputLock();
+    const uint16_t mv = PPM.getBattVoltage();
     inputUnlock();
-    return (percent < 0) ? 0 : (percent >= 100) ? 100 : percent;
+    return mv;
+}
+int getBattery() {
+    // eigen B5: the watch face over a tool calls this with the display lock held, while the input side may hold
+    // its lock and wait for the display (setBrightness). Both waited for ever. Busy -> last known value.
+    extern bool inputTryLock(uint32_t ms);
+    static std::atomic<int> last{0};
+    if (!inputTryLock(40)) return last;
+    int percent = PPM.getBatteryPercent(); // the lock serializes AXP register access with POWER handling
+    inputUnlock();
+    percent = (percent < 0) ? 0 : (percent >= 100) ? 100 : percent;
+    last = percent;
+    return percent;
 }
 
 /*********************************************************************
@@ -303,14 +339,42 @@ void _setBrightness(uint8_t brightval) {
     if (panel) panel->setBrightness(brightval * 254 / 100);
 }
 
+// 25.12.2026: deep sleep left the last picture on the AMOLED at full brightness.
+void ultraPanelOff() {
+#if defined(GUITION_AUTO_CANVAS)
+    GuitionCanvasGuard guard(false);
+#endif
+    auto *panel = static_cast<Arduino_CO5300 *>(tft.outputDriver());
+    if (panel) { panel->setBrightness(0); panel->displayOff(); }
+}
+
 // InputHandler already holds the recursive input lock. The settings screen
 // may also request one tick when feedback is re-enabled.
 void ultraHapticTick() {
     inputLock();
     static uint32_t lastTick = 0;
     const uint32_t now = millis();
-    if (hapticReady && ultraHapticsEnabled && now - lastTick >= 100) {
+    if (hapticReady && ultraHapticsEnabled && now - lastTick >= 100 && int32_t(now - hapticNewsEnd) >= 0) {
         lastTick = now;
+        if (hapticNews) { drv.setWaveform(0, 9); drv.setWaveform(1, 0); hapticNews = false; }
+        drv.run();
+    }
+    inputUnlock();
+}
+
+// FF17 (Go user 31.12.2026): something arrived while nobody looks. As fine as the touch tick (FF18).
+// times 1 = one tick, 2 = two ticks. The driver plays the sequence alone, nobody waits.
+void ultraHapticNews(int times) {
+    inputLock();
+    if (hapticReady && ultraHapticsEnabled) {
+        int slot = 0;
+        for (int i = 0; i < constrain(times, 1, 3); ++i) {
+            if (i) drv.setWaveform(slot++, 0x80 | 15); // 150 ms pause
+            drv.setWaveform(slot++, 9);                // Soft Bump 30 % (user 31.12.2026: ganz fein)
+        }
+        drv.setWaveform(slot, 0);
+        hapticNews = true;
+        hapticNewsEnd = millis() + 400u * times;
         drv.run();
     }
     inputUnlock();
@@ -330,9 +394,69 @@ static bool takePowerHome() {
     return PPM.writeRegister(XPOWERS_AXP2101_INTSTS2, mask) == 0;
 }
 
-volatile uint32_t ultraTapSeq = 0, ultraHeldTapSeq = 0; // held = the last tap lasted 0.6 s or longer
+volatile uint32_t ultraTapSeq = 0, ultraHeldTapSeq = 0;
 volatile int ultraTapX = 0, ultraTapY = 0;
+namespace {
+UltraRawEvent rawRing[16];
+uint8_t rawHead = 0, rawCount = 0, rawLastN = 0;
+portMUX_TYPE rawMux = portMUX_INITIALIZER_UNLOCKED;
+void rawPush(UltraRawEvent e) {
+    e.at = millis();
+    portENTER_CRITICAL(&rawMux);
+    e.move = e.n == rawLastN;
+    rawLastN = e.n;
+    UltraRawEvent &last = rawRing[(rawHead + rawCount + 15) & 15];
+    if (e.move && rawCount && last.move) last = e; // only the newest position of a movement counts
+    else {
+        if (rawCount == 16) { rawHead = (rawHead + 1) & 15; --rawCount; }
+        rawRing[(rawHead + rawCount++) & 15] = e;
+    }
+    portEXIT_CRITICAL(&rawMux);
+}
+void rawClear() {
+    portENTER_CRITICAL(&rawMux);
+    rawCount = rawLastN = 0;
+    portEXIT_CRITICAL(&rawMux);
+}
+} // namespace
+bool ultraRawPop(UltraRawEvent &e) {
+    portENTER_CRITICAL(&rawMux);
+    const bool any = rawCount;
+    if (any) { e = rawRing[rawHead]; rawHead = (rawHead + 1) & 15; --rawCount; }
+    portEXIT_CRITICAL(&rawMux);
+    return any;
+}
+extern bool ultraGlanceWake(); // powerSave.cpp
+volatile bool ultraRawMode = false;
+volatile int ultraTouch2X = 0, ultraTouch2Y = 0;
+volatile uint8_t ultraTouchN = 0;
 struct UltraContact {
+    bool rawWas = false;
+    // Raw mode: only the finger points, no tap/swipe/page flags. Waking the screen still eats the touch.
+    void updateRaw(bool down, const BruceTouchPoint &p, uint32_t now) {
+        if (down) {
+            missing = false;
+            if (!active) {
+                active = true;
+                cancelled = isSleeping || ultraGlanceWake();
+                extern bool ultraRinging();
+                if (isSleeping || ultraRinging()) AnyKeyPress = true;
+            }
+            previousMillis = now;
+            if (cancelled) return;
+            UltraRawEvent e{};
+            e.n = ultraTouchN > 1 ? 2 : 1;
+            e.x[0] = p.x; e.y[0] = p.y;
+            if (e.n > 1) { e.x[1] = ultraTouch2X; e.y[1] = ultraTouch2Y; }
+            rawPush(e);
+            return;
+        }
+        if (!active) return;
+        if (!missing) { missing = true; missingSince = now; return; } // one missing sample is no release
+        if (now - missingSince < 30) return;
+        active = false;
+        rawPush(UltraRawEvent{});
+    }
     BruceTouchPoint start{};
     bool active = false, swipeMode = false, cancelled = false, missing = false;
     uint32_t missingSince = 0, began = 0;
@@ -341,12 +465,21 @@ struct UltraContact {
     void clearDrag() {
         ultraDragX = 0;
         ultraDragY = 0;
+        ultraFingerDown = false; // eigen A10 (#8): finger released
     }
     void cancel() {
         cancelled = true;
         clearDrag();
+        ultraGrabEnd(4);
     }
     void update(bool down, const BruceTouchPoint &p, uint32_t now) {
+        const bool raw = ultraRawMode;
+        if (raw != rawWas) { // a finger lying across the change belongs to neither screen
+            rawWas = raw;
+            rawClear();
+            if (active) cancel();
+        }
+        if (raw) { updateRaw(down, p, now); return; }
         const bool swipe = ultraSwipeEnabled;
         if (active && swipe != swipeMode) cancel();
         if (down) {
@@ -357,8 +490,20 @@ struct UltraContact {
                 start = p;
                 began = now;
                 direction = 0;
-                cancelled = isSleeping || wakeUpScreen();
+                cancelled = isSleeping || ultraGlanceWake();
                 if (isSleeping) AnyKeyPress = true;
+                ultraGrab = 0;
+                // eigen A10 (#8): expose a live finger so sliders (brightness) can follow a drag;
+                // the swipe classifier below never sets touchPoint during a drag.
+                ultraFingerX = p.x;
+                ultraFingerY = p.y;
+                if (!cancelled) ultraFingerDown = true;
+                if (!cancelled && swipe) {
+                    ultraGrabX = ultraFingerX = p.x;
+                    ultraGrabY = ultraFingerY = p.y;
+                    ultraGrabAt = now;
+                    ultraGrab = 1;
+                }
                 if (!cancelled && !swipe && hal_touch_apply(start, false)) ultraHapticTick();
                 return;
             }
@@ -371,6 +516,13 @@ struct UltraContact {
                 return;
             }
             const int dx = int(p.x) - int(start.x), dy = int(p.y) - int(start.y);
+            ultraFingerX = p.x;
+            ultraFingerY = p.y;
+            if (ultraGrab == 2) return;
+            if (max(abs(dx), abs(dy)) >= 24) { // moved before the hold: a swipe, no module drag
+                int resting = 1;
+                ultraGrab.compare_exchange_strong(resting, 0);
+            }
             ultraDragX = dx;
             ultraDragY = dy;
             const int delta = abs(dx) >= abs(dy) ? dx : dy;
@@ -387,7 +539,11 @@ struct UltraContact {
         if (now - missingSince < 30) return;
         active = false;
         const bool pull = ultraOnFace && start.y <= 88 && ultraDragY >= 55 && ultraDragY > abs(ultraDragX);
+        ultraSwipeVertical = abs(ultraDragY) > abs(ultraDragX);
         clearDrag();
+        const bool grabbed = ultraGrab == 2;
+        ultraGrabEnd(3);
+        if (grabbed) return;
         if (cancelled || !swipeMode || isSleeping || wakeUpScreen()) return;
         if (direction) {
             if (ultraOnFace && !pull) return; // never turn a drag on the dial into a page or tap
@@ -414,13 +570,43 @@ struct UltraContact {
 // for ms, through the same input path as the real touch controller.
 volatile int ultraFakeTouchX = 0, ultraFakeTouchY = 0;
 volatile uint32_t ultraFakeTouchUntil = 0;
+// "nav drag:x1,y1,x2,y2[,x3,y3,x4,y4] ms": finger 1 moves 1->2, optional finger 2 moves 3->4 (pinch).
+volatile int ultraFakeDrag[8] = {0};
+volatile uint32_t ultraFakeDragFrom = 0, ultraFakeDragMs = 0;
+volatile uint8_t ultraFakeDragN = 0;
+volatile int ultraFakePath = 0; // "nav grab:": number of points, rests 800 ms on the first
 static bool ultraTouchRead(BruceTouchPoint &p) {
+    if (ultraFakePath) {
+        const int n = ultraFakePath, d = max(1, int(ultraFakeDragMs));
+        const int t = int(millis() - ultraFakeDragFrom) - 800, seg = t < 0 ? 0 : t / d;
+        if (seg < n - 1) {
+            const int k = t < 0 ? 0 : min(1000, (t - seg * d) * 2000 / d); // half moving, half resting
+            auto at = [&](int i) { return ultraFakeDrag[i] + (ultraFakeDrag[i + 2] - ultraFakeDrag[i]) * k / 1000; };
+            p.x = at(seg * 2); p.y = at(seg * 2 + 1); p.pressed = true;
+            ultraTouchN = 1;
+            return true;
+        }
+        ultraFakePath = 0;
+    }
+    if (ultraFakeDragN) {
+        const uint32_t t = millis() - ultraFakeDragFrom, d = ultraFakeDragMs;
+        if (t < d) {
+            const int k = (int)min<uint32_t>(1000, t * 1250 / d); // rests on the target at the end
+            auto at = [&](int i) { return ultraFakeDrag[i] + (ultraFakeDrag[i + 2] - ultraFakeDrag[i]) * k / 1000; };
+            p.x = at(0); p.y = at(1); p.pressed = true;
+            ultraTouchN = ultraFakeDragN;
+            if (ultraFakeDragN > 1) { ultraTouch2X = at(4); ultraTouch2Y = at(5); }
+            return true;
+        }
+        ultraFakeDragN = 0;
+    }
     const uint32_t until = ultraFakeTouchUntil;
     if (until) {
         if (int32_t(until - millis()) > 0) {
             p.x = ultraFakeTouchX;
             p.y = ultraFakeTouchY;
             p.pressed = true;
+            ultraTouchN = 1;
             return true;
         }
         ultraFakeTouchUntil = 0;
@@ -510,8 +696,8 @@ void InputHandler(void) {
             if(!touching){
                 touching=true; first=p; downAt=now; previousMillis=now;
                 layer=ultraLayer(); forId=ultraToolInstance(); swipe=0;
-                consumedTouch=dimmer || isScreenOff || !forId || layer==2;
-                if(dimmer || isScreenOff) wakeUpScreen();
+                consumedTouch=dimmer || isScreenOff || (!forId && !(layer==1 && ultraInApp())) || layer==2;
+                if(dimmer || isScreenOff) ultraGlanceWake();
                 stopZone=!consumedTouch && layer>=LiveUI::modules &&
                     LiveUI::slot(tftWidth,tftHeight,p.x,p.y)==0;
             }
@@ -555,7 +741,9 @@ void InputHandler(void) {
 ** Function: powerOff
 ** Turns the device off (PMU shutdown; BOOT wakes it back up)
 **********************************************************************/
+namespace UltraMC { void stop(); }
 void powerOff() {
+    UltraMC::stop(); // saves contacts, puts the radio to sleep
     const uint8_t expands[] = {EXPANDS_DRV_EN, EXPANDS_DISP_EN};
     for (auto pin : expands) {
         xio.digitalWrite(pin, LOW);

@@ -658,8 +658,8 @@ AGAIN:
     };
     addOptionToMainMenu();
 
-    loopOptions(options);
-    if (!returnToMenu) goto AGAIN;
+    const int sel = loopOptions(options);
+    if (!returnToMenu && sel >= 0) goto AGAIN; // L3: Zurück/Esc (-1) leaves, a ran entry re-shows
 }
 
 void target_atk(const String &tssid, const String &mac, uint8_t channel) {

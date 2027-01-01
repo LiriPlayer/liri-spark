@@ -1,4 +1,7 @@
 #include "core/main_menu.h"
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_menu_state.h"
+#endif
 #include <globals.h>
 
 #include "core/bus_HAL.h"
@@ -195,10 +198,23 @@ volatile int tftHeight = TFT_WIDTH;
  *********************************************************************/
 #if __has_include(<ultra_ui.h>)
 #include "core/ultra_storage.h"
+#include <Preferences.h>
+#include "modules/lora/ultra_meshcore.h"
 #endif
 void begin_storage() {
 #if __has_include(<ultra_ui.h>)
-    const bool mounted=setupLittleFS();
+    bool mounted=setupLittleFS();
+    {   // "fsOk" is set once the storage was mounted. The install file clears it, so only a new installation formats.
+        Preferences mark;
+        if(mark.begin("liriFs",false)){
+            if(!mounted && !mark.getBool("fsOk",false)){
+                Serial.println("[UltraFS] new installation, formatting");
+                mounted=LittleFS.format() && setupLittleFS();
+            }
+            if(mounted && !mark.getBool("fsOk",false)) mark.putBool("fsOk",true);
+            mark.end();
+        }
+    }
     RAM_LOG("after LittleFS");
     const bool card=setupSdCard();
     if(!mounted) {
@@ -423,7 +439,9 @@ void boot_screen_anim() {
 
     tft.drawPixel(0, 0, 0);       // Forces back communication with TFT, to avoid ghosting
                                   // Start image loop
-    while (millis() < i + 7000) { // boot image lasts for 5 secs
+    // 27.12.2026 N3: the plain Liri screen blocked the menu for 7 s; own boot images keep their time.
+    const int shown = liri ? 2000 : 7000;
+    while (millis() < i + shown) {
         if ((millis() - i > 2000) && !drawn) {
             tft.fillRect(0, 45, tftWidth, tftHeight - 45, bruceConfig.bgColor);
             if (boot_img > 0 && !drawn) {
@@ -578,26 +596,51 @@ void startup_sound() {
 #endif
 }
 
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_time.h"
+#include <Preferences.h>
+// B7: why did the watch start? Unexpected reasons stay in NVS (ultra-ui/bootLog, last 6), "nav boot" prints them.
+void ultraBootReason(bool store){
+    static const char *const names[]={"unbekannt","Einschalten","Pin","Software","Absturz","INT-Waechter","Task-Waechter","Waechter","Tiefschlaf","Unterspannung","SDIO","USB","JTAG","eFuse","Spannungssprung","CPU-Sperre"};
+    const int r=(int)esp_reset_reason();
+    const char *n=r>=0 && r<(int)(sizeof(names)/sizeof(*names))?names[r]:"?";
+    Preferences p;
+    if(!p.begin("ultra-ui",false)){Serial.printf("[Boot] %s\n",n);return;}
+    String log=p.isKey("bootLog")?p.getString("bootLog"):String();
+    if(store && r!=ESP_RST_POWERON && r!=ESP_RST_USB && r!=ESP_RST_JTAG && r!=ESP_RST_SW && r!=ESP_RST_DEEPSLEEP){
+        char at[16]="--";
+        if(clock_set){const tm t=ultraLocal(_rtc.getTimeStruct());snprintf(at,sizeof(at),"%02d.%02d %02d:%02d",t.tm_mday,t.tm_mon+1,t.tm_hour,t.tm_min);}
+        log=String(at)+" "+n+(log.length()?"; ":"")+log;
+        int cut=-1;for(int i=0;i<6;i++){cut=log.indexOf(';',cut+1);if(cut<0)break;}
+        if(cut>0)log=log.substring(0,cut);
+        p.putString("bootLog",log);
+    }
+    p.end();
+    Serial.printf("[Boot] %s | %s\n",n,log.c_str());
+}
+#endif
+
 /*********************************************************************
  **  Function: setup
  **  Where the devices are started and variables set
  *********************************************************************/
 void setup() {
-    Serial.setRxBufferSize(
-        SAFE_STACK_BUFFER_SIZE / 4
-    ); // Must be invoked before Serial.begin(). Default is 256 chars
 #if __has_include(<ultra_ui.h>)
-    // eigen 13f: room for a few lines while the PC is slow; see SerialGuard.
+    Serial.setRxBufferSize(ULTRA_SERIAL_BUFFER);
     Serial.setTxBufferSize(SerialGuard::txSize);
-#endif
-    Serial.begin(115200);
-#if __has_include(<ultra_ui.h>)
+    Serial.begin(ULTRA_CONSOLE_BAUD);
     ultraSerialGuardStart();
+#else
+    Serial.setRxBufferSize(SAFE_STACK_BUFFER_SIZE / 4);
+    Serial.begin(115200);
 #endif
 
     log_d("Total heap: %d", ESP.getHeapSize());
     log_d("Free heap: %d", ESP.getFreeHeap());
     bool psramStarted = psramInit();
+#if __has_include(<ultra_ui.h>)
+    { extern void ultraMemStart(); ultraMemStart(); }
+#endif
     // Printed unconditionally (boards force CORE_DEBUG_LEVEL=1, so log_d is invisible).
     // If PSRAM fails to init, a PSRAM board effectively becomes a no-PSRAM board and
     // Wi-Fi + BLE cannot coexist. This one boot line makes that failure mode observable.
@@ -611,6 +654,20 @@ void setup() {
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)
     );
     Serial.flush();
+#if __has_include(<ultra_ui.h>)
+    // U27 (1): the first attachInterrupt() installs this service through the ipc task (1 KB stack).
+    // Late, on a fragmented heap, that overflowed the stack (crash 27.12. 22:02 when NFC started).
+    // attachInterrupt() accepts a service that is already installed.
+    { extern void ultraCsiKeep(); ultraCsiKeep(); }
+    extern esp_err_t ultraInstallIsrService(int flags);
+    const esp_err_t isrService = ultraInstallIsrService((int)ARDUINO_ISR_FLAG);
+    TaskHandle_t ipcTask = xTaskGetHandle(xPortGetCoreID() ? "ipc1" : "ipc0");
+    Serial.printf(
+        "[GPIO] isr service=%d ipc stack left=%u\n",
+        (int)isrService,
+        ipcTask ? (unsigned)uxTaskGetStackHighWaterMark(ipcTask) : 0U
+    );
+#endif
 
     RAM_LOG("setup-start");
 
@@ -624,6 +681,9 @@ void setup() {
     setup_gpio();
 
     tft.init();
+#if __has_include(<ultra_ui.h>)
+    canvasBackground(&bruceConfig.bgColor); // G1: no bare background between two screens
+#endif
     tft.setRotation(bruceConfigPins.rotation);
     tft.fillScreen(TFT_BLACK);
     // bruceConfig is not read yet.. just to show something on screen due to long boot time
@@ -686,6 +746,8 @@ void setup() {
     ultraResume=ultraBootMark==ultraHomeMark && esp_reset_reason()==ESP_RST_SW;
     ultraBootMark=0;
     if(ultraResume) Serial.println("[Home] radio autostart skipped");
+    ultraBootReason(true);
+    { extern void ultraToolColor(); ultraToolColor(); }
 #endif
     if (!ultraResume && !bruceConfig.instantBoot) {
         boot_screen_anim();
@@ -702,6 +764,9 @@ void setup() {
             NULL               // Task handle (not used)
         );
     }
+#endif
+#if __has_include(<ultra_ui.h>)
+    if (!ultraResume) UltraMC::autostart(); // MeshCore in the background, only if switched on
 #endif
     //  start a task to handle serial commands while the webui is running
     startSerialCommandsHandlerTask(true);
@@ -733,7 +798,23 @@ void loop() {
         }
         if (interpreter_state == -1) { interpreterTaskHandler = NULL; }
         previousMillis = millis(); // ensure that will not dim screen when get back to menu
+#if __has_include(<ultra_ui.h>)
+        const String back = ultraReturnTo;
+        ultraReturnTo = "";
+        if (interpreter_state == -1 && back.length() && !ultraStopping()) {
+            for (auto *m : mainMenu.getItems()) {
+                if (m->getName() != back) continue;
+                canvasHoldFlush(400);
+                tft.fillScreen(bruceConfig.bgColor);
+                ultraRunModule(m);
+                return;
+            }
+        }
+#endif
     }
+#endif
+#if __has_include(<ultra_ui.h>)
+    canvasHoldFlush(400); // 22.12.2026 user: kein Zwischenbild, altes Bild bleibt bis der neue Bildschirm steht
 #endif
     tft.fillScreen(bruceConfig.bgColor);
 

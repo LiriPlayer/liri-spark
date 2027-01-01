@@ -56,6 +56,7 @@ protected:
     uint8_t lastSenderMac[6] = {0};
     uint8_t broadcastAddress[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     bool hasAuthorizedPeer = false;
+    bool wifiWasOff = false;
     std::vector<Message> recvQueue;
 
     bool beginSend();

@@ -2,6 +2,30 @@
 #include "display.h"
 #include "settings.h"
 
+// eigen 26.12.2026: previousMillis is written by the running tool on the other core. If that happens between
+// millis() and reading it, the plain difference is -1 = 49 days: the watch would dim and show the face in the
+// middle of a film. A time in the future simply means «just now».
+static unsigned long idleMs() {
+    const unsigned long now = millis();
+    const long d = (long)(now - previousMillis);
+    static uint32_t hits = 0;
+    if (d < 0) {
+        if (++hits <= 5) Serial.printf("[Power] activity %ld ms ahead, ignored (%u)\n", -d, (unsigned)hits);
+        return 0;
+    }
+    return (unsigned long)d;
+}
+
+// W1: a tap that only woke the dimmed screen gives 5 s. Any later input moves previousMillis on: normal time again.
+static volatile unsigned long glanceAt = 0;
+static volatile bool glance = false;
+bool ultraGlanceWake() {
+    if (!wakeUpScreen()) return false;
+    glanceAt = previousMillis;
+    glance = true;
+    return true;
+}
+
 /* Check if it's time to put the device to sleep */
 #define SCREEN_OFF_DELAY 5000
 
@@ -28,13 +52,16 @@ void checkPowerSaveTime() {
     // eigen 13f: inside a tool or its own menus the screen stays bright
     // for at least 1 min; the watch face (also over a running tool) keeps the
     // normal time (20 s).
-    const unsigned long appMs = 60000UL;
+    extern volatile int ultraViewing;
+    const unsigned long appMs = ultraViewing > 0 ? 300000UL : 60000UL; // N2: 5 min with an open signal
     unsigned long dimMs = (unsigned long)bruceConfig.dimmerSet * 1000UL;
     if (bruceConfig.dimmerSet != 0 && !ultraOverlayBusy() && ultraInApp() && dimMs < appMs) dimMs = appMs;
+    if (glance && previousMillis != glanceAt) glance = false;
+    if (glance && dimMs > 5000UL) dimMs = 5000UL;
     if (ultraToolRunning()) {
         if (ultraAwake()) return;
         if (bruceConfig.dimmerSet == 0 || dimmer || isSleeping) return;
-        if (millis() - previousMillis >= dimMs) {
+        if (idleMs() >= dimMs) {
             dimmer = true;
             // Dim, but keep a tool's own view (a firing alarm) in front: only
             // slide the watch face over the tool when nothing is demanding the screen.
@@ -46,7 +73,7 @@ void checkPowerSaveTime() {
 #endif
     if (bruceConfig.dimmerSet == 0) return;
 
-    unsigned long elapsed = millis() - previousMillis;
+    unsigned long elapsed = idleMs();
     int startDimmerBright = bruceConfig.bright / 3;
 #if __has_include(<ultra_ui.h>)
     unsigned long dimmerSetMs = dimMs;

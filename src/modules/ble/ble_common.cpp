@@ -1,4 +1,7 @@
 #include "ble_common.h"
+#if __has_include(<ultra_ui.h>)
+#include "modules/lora/ultra_mc_phone.h"
+#endif
 #include "core/mykeyboard.h"
 #include "core/radio_mem.h"
 #include "core/ram_profile.h"
@@ -63,7 +66,19 @@ uint8_t sta_mac[6];
 char strID[18];
 char strAddl[200];
 
+#if __has_include(<ultra_ui.h>)
+void ultraText(const String &s, int cx, int cy, int room, uint16_t ink, uint16_t bg); // display.cpp
+#endif
 void ble_info(const String &name, const String &address, const String &signal) {
+#if __has_include(<ultra_ui.h>)
+    drawMainBorderWithTitle("BLE-Gerät");
+    const String rows[] = {name, address, signal + " dBm"};
+    for (int i = 0; i < 3; i++) ultraText(rows[i], tftWidth / 2, 110 + 32 * i, tftWidth - 50, i ? bruceConfig.priColor : TFT_WHITE, bruceConfig.bgColor);
+    delay(300);
+    while (!check(SelPress) && !check(EscPress) && !returnToMenu) vTaskDelay(pdMS_TO_TICKS(20)); // Back leaves too
+    returnToMenu = true;
+    return;
+#endif
     drawMainBorder();
     tft.setTextColor(bruceConfig.priColor);
     int rowStep = LH * FP + 10;
@@ -91,12 +106,24 @@ static AdvertisedDeviceCallbacks g_scanCallbacks;
 static bool is_ble_inited = false;
 
 void stopBLEStack() {
+#if __has_include(<ultra_ui.h>)
+    UltraPhone::yield(); // the MeshCore phone link uses the same Bluetooth stack
+#endif
     if (pBLEScan) {
         pBLEScan->stop();
         pBLEScan->clearResults();
         pBLEScan = nullptr;
     }
 
+#if !defined(LITE_VERSION)
+    // FB7: with its own cleanup, otherwise the instance counter stays up and the next keyboard never frees the stack
+    if (hid_ble && BLEDevice::isInitialized()) cleanupDuckyBLE(hid_ble);
+    else if (hid_ble) { // stack already gone, its characteristics must not be touched any more
+        delete hid_ble;
+        hid_ble = nullptr;
+    }
+    activeBLEInstances = 0;
+#endif
     if (is_ble_inited || BLEDevice::isInitialized()) {
 #if !defined(LITE_VERSION)
         if (BLEStateManager::isBLEActive() || BLEStateManager::getActiveClientCount() > 0) {
@@ -117,12 +144,6 @@ void stopBLEStack() {
     bleDataTransferEnabled = false;
     is_ble_inited = false;
     BLEConnected = false;
-#if !defined(LITE_VERSION)
-    if (hid_ble) {
-        delete hid_ble;
-        hid_ble = nullptr;
-    }
-#endif
 }
 
 bool ble_scan_setup() {
@@ -219,6 +240,9 @@ void ble_scan() {
             if (bt_title.isEmpty()) bt_title = bt_address;
 
             if (options.size() < MAX_DISPLAY_DEVICES) {
+#if __has_include(<ultra_ui.h>)
+                bt_title=(bt_name=="<no name>" ? String("Ohne Namen") : bt_name)+"\n"+bt_address+" · "+bt_signal+" dBm";
+#endif
                 options.emplace_back(bt_title.c_str(), [=]() { ble_info(bt_name, bt_address, bt_signal); });
                 processedCount++;
             }
@@ -243,7 +267,11 @@ void ble_scan() {
 
     if (!options.empty()) {
         addOptionToMainMenu();
+#if __has_include(<ultra_ui.h>)
+        loopOptions(options,MENU_TYPE_SUBMENU,"BLE-Geräte");
+#else
         loopOptions(options);
+#endif
         options.clear();
     } else {
         displayError("No devices found");

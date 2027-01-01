@@ -86,7 +86,8 @@ void fillInfo(ScrollableTextArea &area) {
         area.show();
 
         while (check(SelPress)) { vTaskDelay(pdMS_TO_TICKS(1)); }
-        while (!check(SelPress)) { vTaskDelay(pdMS_TO_TICKS(1)); }
+        while (!check(SelPress) && !check(EscPress)) { vTaskDelay(pdMS_TO_TICKS(1)); }
+        return; // no access point: the record below would be garbage
     }
 
     const auto mac = MAC(ap_info.bssid);

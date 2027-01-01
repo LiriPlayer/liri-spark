@@ -15,10 +15,18 @@ void ScriptsMenu::optionsMenu() {
 
     options = getScriptsOptionsList("", false);
 
+#if __has_include(<ultra_ui.h>)
+    options.push_back({"Dateien", run_bjs_script});
+    addOptionToMainMenu();
+
+    static int last = 0; // M6: stand on the script that just ended
+    last = max(0, loopOptions(options, MENU_TYPE_SUBMENU, "Skripte", last));
+#else
     options.push_back({"Load...", run_bjs_script});
     addOptionToMainMenu();
 
     loopOptions(options, MENU_TYPE_SUBMENU, "Scripts");
+#endif
 #endif
 }
 

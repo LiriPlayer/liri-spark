@@ -7,6 +7,9 @@
  */
 #ifndef LITE_VERSION
 #include "amiibo.h"
+#if __has_include(<ultra_ui.h>)
+#include "modules/lora/ultra_mc_phone.h"
+#endif
 #include "core/display.h"
 #include "core/mykeyboard.h"
 
@@ -29,6 +32,9 @@ bool Amiibo::connect() {
     displayBanner();
     padprintln("");
     padprintln("Searching Amiibolink Device...");
+#if __has_include(<ultra_ui.h>)
+    UltraPhone::yield(); // the MeshCore phone link uses the same Bluetooth stack
+#endif
 
     if (!amiibolink.searchDevice()) {
         displayError("Amiibolink not found");
@@ -101,7 +107,7 @@ void Amiibo::changeUIDMode() {
         {"Random Auto",   [&]() { uidMode = Amiibolink::UIDMode_Auto; }  },
         {"Random Manual", [&]() { uidMode = Amiibolink::UIDMode_Manual; }},
     };
-    loopOptions(options);
+    if (loopOptions(options) < 0) return; // M5: uidMode would be random
 
     displayBanner(CHANGE_UID_MODE);
 

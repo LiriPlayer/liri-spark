@@ -5,11 +5,13 @@
 
 // Metadata reader only. Nothing here configures a radio or interprets payloads.
 namespace UltraSub {
-constexpr size_t maxBytes = 256 * 1024;
+// Erhöht: 2 MiB statt 256 KiB. Keine künstliche Begrenzung.
+constexpr size_t maxBytes = 2 * 1024 * 1024;
 struct Summary {
     uint32_t hz = 0;
     bool raw = false;
     char preset[65] = {}, protocol[49] = {};
+    uint32_t dev = 0;                  // FSK deviation in Hz (0 = OOK)
 };
 inline bool number(const char *s, uint32_t &value) {
     value = 0;
@@ -22,11 +24,37 @@ inline bool number(const char *s, uint32_t &value) {
     }
     return value != 0;
 }
+// CC1101 registers of a custom preset: "02 0D 15 47 12 04 ... 00 00 <power table>"
+inline uint32_t customDev(const uint8_t *s, const uint8_t *e) {
+    int mod = 3, dev = 0x47;
+    auto hex = [&](int &v) {
+        while (s < e && (*s == ' ' || *s == '\t')) ++s;
+        v = 0; int k = 0;
+        for (; s < e && k < 2; ++s, ++k) {
+            const char c = char(*s | 32); const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+            if (d < 0) return false;
+            v = v * 16 + d;
+        }
+        return k == 2;
+    };
+    int a, v;
+    while (hex(a) && hex(v) && (a || v)) { if (a == 0x12) mod = v >> 4 & 7; if (a == 0x15) dev = v; }
+    if (mod == 3) return 0;                                    // ASK/OOK
+    return uint32_t((26000000ULL * (8 + (dev & 7))) << (dev >> 4 & 7) >> 17);
+}
+inline uint32_t presetDev(const char *p) {
+    if (strstr(p, "Ook") || strstr(p, "OOK") || !(strstr(p, "FSK") || strstr(p, "Fsk"))) return 0;
+    if (strstr(p, "Dev238")) return 2380;
+    if (strstr(p, "Dev12K")) return 12000;
+    if (strstr(p, "9_99Kb")) return 19043;
+    return 47607;
+}
 inline const char *inspect(const uint8_t *bytes, size_t n, Summary &info) {
     info = Summary{};
     if (!bytes || !n || n > maxBytes) return "Dateigroesse";
     unsigned seen = 0;
     bool rawData = false, keyData = false;
+    uint32_t custom = 0;
     for (size_t i = 0; i < n;) {
         const size_t first = i;
         while (i < n && bytes[i] != '\n') ++i;
@@ -46,6 +74,7 @@ inline const char *inspect(const uint8_t *bytes, size_t n, Summary &info) {
         while (end > v && (bytes[end-1]==' ' || bytes[end-1]=='\t')) --end;
         // Even very long RAW rows stay in the original buffer.
         if (!strcmp(field,"RAW_Data")) { rawData |= end > v; continue; }
+        if (!strcmp(field,"Custom_preset_data")) { custom = customDev(bytes+v, bytes+end); continue; }
         if (!strcmp(field,"Key")) { keyData |= end > v; continue; }
         unsigned bit = !strcmp(field,"Filetype") ? 1 : !strcmp(field,"Version") ? 2 :
                        !strcmp(field,"Frequency") ? 4 : !strcmp(field,"Preset") ? 8 :
@@ -74,6 +103,7 @@ inline const char *inspect(const uint8_t *bytes, size_t n, Summary &info) {
         }
     }
     if (seen != 31) return "Kopf unvollstaendig";
+    info.dev = custom ? custom : presetDev(info.preset);
     if (info.raw != (strcmp(info.protocol,"RAW")==0)) return "Protokollkonflikt";
     if (info.raw ? (!rawData || keyData) : (!keyData || rawData)) return "Datenfeld fehlt/falsch";
     return nullptr;

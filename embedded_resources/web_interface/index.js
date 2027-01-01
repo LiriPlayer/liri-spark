@@ -245,9 +245,14 @@ async function uploadFile() {
     return;
   }
 
+  _runningUpload = true;
+  let file = _queueUpload.shift();
+  // Liri Spark: videos are converted here in the browser and go to the folder of the player
+  if (window.UhrVideo !== undefined || typeof UhrVideo !== "undefined") {
+    if (UhrVideo.isVideo(file)) return uploadVideo(file).then(uploadFile);
+  }
+
   return new Promise((resolve, reject) => {
-    _runningUpload = true;
-    let file = _queueUpload.shift();
     let fd = new FormData();
     let filename = file.webkitRelativePath || file.name;
     let fileId = stringToId(filename);
@@ -277,6 +282,45 @@ async function uploadFile() {
     req.open("POST", realUrl, true);
     req.send(fd);
   });
+}
+
+const VIDEO_DIR = "/Medien/Videos";
+async function uploadVideo(file) {
+  const id = stringToId(file.webkitRelativePath || file.name);
+  const bar = $("#" + id);
+  const name = bar.closest(".upload-loading") || bar.parentElement;
+  const label = name.querySelector(".upload-name");
+  const show = (share, text) => {
+    bar.style.width = Math.round(share * 100) + "%";
+    label.textContent = file.name + ": " + text;
+  };
+  try {
+    let ready = file;
+    if (!(await UhrVideo.fits(file))) {
+      ready = (await UhrVideo.convert(file, { progress: show })).file;
+    }
+    await new Promise((resolve, reject) => {
+      const req = new XMLHttpRequest();
+      const start = performance.now();
+      req.upload.onprogress = (e) => {
+        if (!e.lengthComputable) return;
+        const speed = e.loaded / Math.max(1, performance.now() - start); // kB/s
+        const left = (e.total - e.loaded) / Math.max(1, speed) / 1000;
+        show(e.loaded / e.total, "Hochladen " + Math.round(e.loaded / 1e6) + " von " + Math.round(e.total / 1e6) + " MB, " +
+          Math.round(speed) + " kB/s, noch " + (left > 90 ? Math.ceil(left / 60) + " min" : Math.ceil(left) + " s"));
+      };
+      req.onload = () => req.status === 200 ? resolve() : reject(new Error(req.responseText || "Fehler " + req.status));
+      req.onerror = req.onabort = () => reject(new Error("Verbindung zur Uhr abgebrochen"));
+      req.open("POST", (IS_DEV ? "/bruce" : "") + "/upraw", true);
+      req.setRequestHeader("Content-Type", "application/octet-stream");
+      req.setRequestHeader("X-Path", encodeURIComponent(VIDEO_DIR + "/" + ready.name));
+      req.send(ready);
+    });
+    show(1, "Fertig, liegt in Medien, Videos");
+  } catch (error) {
+    bar.style.width = "0";
+    alert(file.name + ": " + error.message);
+  }
 }
 
 async function runCommand(cmd) {

@@ -10,7 +10,7 @@
 
 namespace UltraOokTrig {
 constexpr uint32_t blockUs = 100000, preUs = 300000, postUs = 2000000;
-constexpr uint32_t maxWaitUs = 600000000;   // 10 min, then "kein Impuls"
+constexpr uint32_t maxWaitUs = 3600000000;   // 60 min (erhöht von 10 min, chip kann es)
 constexpr uint32_t hold = 3;
 constexpr int hist = 4;
 

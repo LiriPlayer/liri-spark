@@ -60,6 +60,10 @@ uint32_t settingsCallback(cmd *c) {
 
     // TODO: improve this logic and move to BruceConfig
     if (setting_name == "priColor") bruceConfig.setUiColor(setting_value.toInt());
+    if (setting_name == "bgColor") { // hex like the printed value; keeps the other two colours
+        uint16_t sec = bruceConfig.secColor, bg = strtoul(setting_value.c_str(), nullptr, 16);
+        bruceConfig.setUiColor(bruceConfig.priColor, &sec, &bg);
+    }
     if (setting_name == "rot") bruceConfigPins.setRotation(setting_value.toInt());
     if (setting_name == "dimmerSet") bruceConfig.setDimmer(setting_value.toInt());
     if (setting_name == "bright") bruceConfig.setBright(setting_value.toInt());

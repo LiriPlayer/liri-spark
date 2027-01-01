@@ -42,6 +42,7 @@ void qrcode_display(const String &qrcodeUrl) {
 
 void display_custom_qrcode() {
     String message = keyboard("", 100, "QRCode text:");
+    if (message == "\x1B" || message.isEmpty()) return; // cancelled
     return qrcode_display(message);
 }
 

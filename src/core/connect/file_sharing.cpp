@@ -77,7 +77,7 @@ void FileSharing::receiveFile() {
         if (check(EscPress)) recvStatus = ABORTED;
 
         if (recvStatus == ABORTED || recvStatus == FAILED) {
-            displayError("Error receiving file");
+            displayError(recvStatus == ABORTED ? "Cancelled" : "Error receiving file");
             break;
         }
         if (recvStatus == SUCCESS) {
@@ -127,7 +127,7 @@ File FileSharing::selectFile() {
             {"SD Card",  [&]() { fs = &SD; }      },
             {"LittleFS", [&]() { fs = &LittleFS; }},
         };
-        loopOptions(options);
+        if (loopOptions(options) < 0) return File(); // backed out of the storage choice
     }
     filename = loopSD(*fs, true);
 

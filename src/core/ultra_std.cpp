@@ -28,7 +28,7 @@ namespace {
 const char *const kBase = "https://github.com/LiriPlayer/liri-spark/releases/download/standardbilder/";
 const char *const kList = "liste.txt";
 const char *const kRecord = "/LiriSpark/standard.txt";
-constexpr size_t kMaxList = 4096;
+constexpr size_t kMaxList = 8192; // E4: 32 entries
 
 // The SDK normally puts both 16 KiB TLS record buffers in internal SRAM.
 // Keep that memory for Wi-Fi and certificate verification. Only the active

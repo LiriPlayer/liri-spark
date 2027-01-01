@@ -7,7 +7,9 @@
 #include <globals.h>
 String getMacAddress() {
     uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_BASE);
+    // 25.12.2026: the fixed address of the chip. ESP_MAC_BASE follows esp_base_mac_addr_set() (BLE remote,
+    // BadBLE): everything saved after that went to another key and was gone after a restart.
+    esp_efuse_mac_get_default(mac);
 
     char macStr[18];
     snprintf(

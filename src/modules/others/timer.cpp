@@ -13,7 +13,12 @@
 #if __has_include(<ultra_ui.h>)
 #include "core/ultra_menu_state.h"
 #include "core/ultra_activity.h"
+#include <ultra_ui.h>
+extern volatile int ultraFingerX,ultraFingerY;
+extern volatile bool ultraFingerDown;
 extern void ultraHapticTick();
+extern void ultraToolTime(const char *,int,int,bool);
+extern void ultraText(const String &,int,int,int,uint16_t,uint16_t);
 #define ULTRA_SESSION 1
 #endif
 
@@ -53,12 +58,21 @@ void Timer::setup() {
     tft.fillScreen(bruceConfig.bgColor);
     delay(DELAY_VALUE);
 
+#ifdef ULTRA_SESSION
+    int holding=0;
+    uint32_t nextRepeat=0;
+    ultraStepKeys=true;
+#endif
     // Setup loop: configure timer duration and options
     while (true) {
         // Format and display time string
         snprintf(timeString, sizeof(timeString), "%02d:%02d:%02d", hours % 100, minutes % 100, seconds % 100);
 
-        drawMainBorderWithTitle("Set a timer", false);
+        drawMainBorderWithTitle("Timer stellen", false);
+#ifdef ULTRA_SESSION
+        ultraToolTime(timeString,timerY,settingMode,false);
+        drawSoundOption(settingMode==SETTING_SOUND);
+#else
         tft.setTextSize(fontSize);
         tft.drawCentreString(timeString, timerX, timerY, 1);
 
@@ -83,11 +97,27 @@ void Timer::setup() {
             default: break;
         }
 
+#endif
         // Handle ESC/BACK button - exit without starting timer
-        if (check(EscPress)) { return; }
+        if (check(EscPress)) {
+#ifdef ULTRA_SESSION
+            ultraStepKeys=false;
+#endif
+            return;
+        }
 
         // Handle increment (NextPress)
-        if (check(NextPress)) {
+        bool more=check(NextPress), less=check(PrevPress);
+#ifdef ULTRA_SESSION
+        const int side=ultraFingerX<UltraUI::footerEdge(tftWidth,1)?-1:ultraFingerX>=UltraUI::footerEdge(tftWidth,2)?1:0;
+        if(!ultraFingerDown || ultraFingerY<tftHeight-40 || settingMode==SETTING_SOUND || isScreenOff || isSleeping)holding=0;
+        else if(more || less){holding=more?1:-1;nextRepeat=millis()+420;}
+        else if(side!=holding)holding=0;
+        else if(holding && int32_t(millis()-nextRepeat)>=0){
+            more=holding>0;less=holding<0;nextRepeat=millis()+95;
+        }
+#endif
+        if (more) {
             switch (settingMode) {
                 case SETTING_HOURS: hours = (hours >= MAX_HOURS) ? 0 : hours + 1; break;
                 case SETTING_MINUTES: minutes = (minutes >= MAX_MINUTES) ? 0 : minutes + 1; break;
@@ -100,7 +130,7 @@ void Timer::setup() {
         }
 
         // Handle decrement (PrevPress)
-        if (check(PrevPress)) {
+        if (less) {
             switch (settingMode) {
                 case SETTING_HOURS: hours = (hours <= 0) ? MAX_HOURS : hours - 1; break;
                 case SETTING_MINUTES: minutes = (minutes <= 0) ? MAX_MINUTES : minutes - 1; break;
@@ -130,6 +160,9 @@ void Timer::setup() {
         delay(INPUT_POLL_DELAY); // CPU saving delay
     }
 
+#ifdef ULTRA_SESSION
+    ultraStepKeys=false;
+#endif
     // Start the countdown
     loop();
 }
@@ -210,6 +243,12 @@ void Timer::loop() {
                 ultraToolStatus(line);
 #endif
 
+#ifdef ULTRA_SESSION
+                drawMainBorder(false);
+                ultraToolTime(timeString,timerY,-1,false);
+                tft.fillRect(40,timerY+42,tftWidth-80,32,bruceConfig.bgColor);
+                if(paused)ultraText("Pause",timerX,timerY+58,tftWidth-80,bruceConfig.priColor,bruceConfig.bgColor);
+#else
                 // Calculate optimal font size based on display width
                 uint8_t f_size = 4;
                 for (uint8_t i = 4; i > 0; i--) {
@@ -224,9 +263,6 @@ void Timer::loop() {
                 tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
                 tft.drawCentreString(timeString, timerX, timerY, 1);
 
-#ifdef ULTRA_SESSION
-                tft.setTextSize(2);
-                tft.drawCentreString(paused?"Pause":"     ",timerX,timerY+42,1);
 #endif
                 lastSeconds = total;
             }
@@ -245,15 +281,15 @@ void Timer::playAlarmPattern() {
 #endif
     // Display "TIME'S UP!" message
     tft.fillScreen(bruceConfig.bgColor);
-    drawMainBorderWithTitle("Timer finished!", false);
+    drawMainBorderWithTitle("Timer abgelaufen", false);
 
     tft.setTextSize(FM);
     tft.setTextColor(TFT_RED, bruceConfig.bgColor);
-    tft.drawCentreString("TIME'S UP!", timerX, timerY - LH, 1);
+    tft.drawCentreString("ZEIT IST UM", timerX, timerY - LH, 1);
 
     tft.setTextSize(FP);
     tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
-    tft.drawCentreString("Press SEL or BACK to stop", timerX, timerY + (2 * LH), 1);
+    tft.drawCentreString("Tippen = Stopp", timerX, timerY + (2 * LH), 1);
 
     // Alarm pattern loop - continues until user stops it
     while (true) {
@@ -322,6 +358,13 @@ void Timer::drawSoundOption(bool highlight) {
     // Clear the line first
     tft.fillRect(BORDER_PAD_X, optionY, tftWidth - BORDER_PAD_X * 2, LH + 2, bruceConfig.bgColor);
 
+#ifdef ULTRA_SESSION
+    extern void ultraText(const String &, int, int, int, uint16_t, uint16_t);
+    tft.fillRect(BORDER_PAD_X, optionY, tftWidth - BORDER_PAD_X * 2, 32, bruceConfig.bgColor);
+    ultraText(playSoundOnFinish ? "Ton: Ein" : "Ton: Aus", timerX, optionY + 12, tftWidth - 80, highlight ? bruceConfig.priColor : 0xb5b6, bruceConfig.bgColor);
+    if (highlight) tft.drawFastHLine(timerX - 40, optionY + 28, 80, bruceConfig.priColor);
+    return;
+#endif
     // Build the option text
     char optionText[32];
     snprintf(optionText, sizeof(optionText), "Play sound: %s", playSoundOnFinish ? "ON" : "OFF");

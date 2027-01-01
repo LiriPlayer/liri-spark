@@ -11,7 +11,7 @@
 #include <string.h>
 
 namespace UltraStd {
-static constexpr int kMaxEntries = 16;
+static constexpr int kMaxEntries = 32; // E4: 8 themes x 2 orientations x 2 folders
 static constexpr uint32_t kMaxSize = 512 * 1024; // same limit as UltraPics::kMaxFile
 struct Entry {
     char folder[12] = {0}; // "start" | "zifferblatt"

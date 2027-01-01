@@ -50,15 +50,24 @@ void readFs(FS &fs, const String &folder, const String &allowed_ext = "*");
 
 bool sortList(const FileList &a, const FileList &b);
 
+// Per-call picker context (replaces the old one-shot globals loopSdSelect/loopSdBackExits).
+// Without a context loopSD behaves as before, except that Back always returns to where you came
+// from: going up selects the folder you left, returning from a file menu keeps the file selected.
+struct LoopSdCtx {
+    String floor;         // Back in this folder leaves the picker ("" = "/")
+    String select;        // entry to preselect in the start folder (file or folder name)
+    String missingHint;   // shown briefly when the start folder is missing ("" = silent)
+    bool othersRow = false;   // at the floor: extra row "Andere Ordner" = SD root, same filter
+    bool viewer = false;      // picker: tap on a picture opens the viewer; using it leaves
+    // Optional order and display label for a folder's entries (folder = full path of the list).
+    bool (*less)(const String &folder, const FileList &a, const FileList &b) = nullptr;
+    String (*label)(const String &folder, const FileList &f) = nullptr;
+};
+
 String loopSD(
     FS &fs, bool filePicker = false, const String &allowed_ext = "*", String rootPath = "/",
-    bool interpreter = false
+    bool interpreter = false, LoopSdCtx *ctx = nullptr
 );
-
-// One-shot options for the next loopSD() call: preselect this file name, and
-// let Back leave the picker instead of climbing to the parent folder.
-extern String loopSdSelect;
-extern bool loopSdBackExits;
 
 void viewFile(FS &fs, const String &filepath);
 

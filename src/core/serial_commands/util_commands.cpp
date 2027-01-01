@@ -259,6 +259,41 @@ void optionsList() {
 #endif
 }
 
+#if __has_include(<ultra_ui.h>) && defined(USE_CANVAS)
+// "nav shot": what is on the panel right now (overlay if shown, else canvas) as hex rows over USB.
+// Physical framebuffer layout (stride x rows, not rotated); the PC script turns it into a PNG.
+static uint16_t *shotCopy = nullptr;
+static size_t shotN = 0;
+static void shotGrab(void *) {
+    auto *cv = static_cast<Arduino_Canvas *>(tft.native());
+    uint16_t *fb = cv ? cv->getFramebuffer() : nullptr;
+    if (fb && shotCopy) memcpy(shotCopy, fb, shotN * 2);
+}
+static void ultraShot() {
+    const int stride = TFT_HEIGHT, rows = TFT_WIDTH;
+    shotN = size_t(stride) * rows;
+    shotCopy = (uint16_t *)heap_caps_malloc(shotN * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!shotCopy) { Serial.println("[SHOT] no memory"); return; }
+    const bool ov = canvasOverlayShown();
+    if (ov) canvasOverlayDraw(shotGrab, nullptr, false); // fn sees the overlay buffer
+    else shotGrab(nullptr);
+    Serial.printf("[SHOT] begin %d %d rot=%d overlay=%d\n", stride, rows, tft.getRotation(), ov ? 1 : 0);
+    constexpr int room = 8 + 410 * 4 + 2;
+    char *line = (char *)heap_caps_malloc(room, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); // B6: was 1.6 KB static internal RAM
+    if (!line) { free(shotCopy); shotCopy = nullptr; Serial.println("[SHOT] no memory"); return; }
+    for (int y = 0; y < rows; y++) {
+        int n = snprintf(line, room, "S%03d ", y);
+        const uint16_t *p = shotCopy + size_t(y) * stride;
+        for (int x = 0; x < stride && n < room - 5; x++) n += snprintf(line + n, 5, "%04X", p[x]);
+        Serial.println(line);
+    }
+    Serial.println("[SHOT] end");
+    free(line);
+    free(shotCopy);
+    shotCopy = nullptr;
+}
+#endif
+
 uint32_t navCallback(cmd *c) {
     Command cmd(c);
     volatile bool *var = &NextPress;
@@ -310,6 +345,17 @@ uint32_t navCallback(cmd *c) {
         if(ultraOnFace) ultraPullDown=true; else Serial.println("[Nav] not on face");
         return true;
     }
+    if(nav.startsWith("csi:")){ extern void ultraCsiUsb(const String &); ultraCsiUsb(nav.substring(4)); return true; }   // 30.12.2026 Bewegung: Messprobe
+    if(nav.startsWith("mesh:")){ extern void ultraMeshUsb(const String &); ultraMeshUsb(nav.substring(5)); return true; }
+    if(nav=="mem" || nav.startsWith("mem:")){ extern void ultraMemReport(const String &); ultraMemReport(nav.substring(4)); return true; }
+    if(nav=="dim"){            // test: as if nobody had touched the watch for the dim time
+        extern bool ultraInApp();
+        previousMillis=millis()-(ultraInApp()?60000UL:bruceConfig.dimmerSet*1000UL)-50;
+        return true;
+    }
+    if(nav.startsWith("schlaf")){ extern void ultraSleepUsb(const String &); ultraSleepUsb(nav.substring(6)); return true; }
+    if(nav=="locks"){ extern void inputLockReport(); inputLockReport(); return true; }
+    if(nav=="boot"){ extern void ultraBootReason(bool); ultraBootReason(false); return true; }
     if(nav=="usbinfo"){        // test: last USB drive result (NVS ultra-ui/usbLast)
         extern void ultraUsbInfo();
         ultraUsbInfo();
@@ -319,6 +365,68 @@ uint32_t navCallback(cmd *c) {
         extern void ultraSubTxUsb(const String &,bool);
         const bool dry=nav.startsWith("subdry:");
         ultraSubTxUsb(nav.substring(dry?7:6),dry);
+        return true;
+    }
+    if(nav.startsWith("subtext:")){ // test E5: .sub -> .txt + .html without the screen
+        extern void ultraSubTextUsb(const String &);
+        ultraSubTextUsb(nav.substring(8));
+        return true;
+    }
+    if(nav.startsWith("finder:")){ // 29.12.2026 Frequenzfinder: "<kHz>" = hit there, "<kHz>,<file.raws>" = process a recording
+        extern void ultraFinderUsb(const String &);
+        ultraFinderUsb(nav.substring(7));
+        return true;
+    }
+    if(nav.startsWith("remote:")){ // 31.12.2026 FB1 Fernbedienungen: list|cats|cat:<label>|open:<id>|mk:..|rm:..|send:..|home
+        extern void ultraRemoteUsb(const String &);
+        ultraRemoteUsb(nav.substring(7));
+        return true;
+    }
+    if(nav.startsWith("peil:")){ // 30.12.2026 Peilmodus on "<kHz>", from the Frequenzfinder screen
+        extern void ultraPeilUsb(const String &);
+        ultraPeilUsb(nav.substring(5));
+        return true;
+    }
+    if(nav.startsWith("rec:")){ // E1: Signalmesser OOK recording start | stop | last
+        extern void ultraRecUsb(const String &);
+        ultraRecUsb(nav.substring(4));
+        return true;
+    }
+    if(nav.startsWith("probe:")){ // 24.12.2026 Etappe 0: Sub-GHz-Messprobe
+        extern void ultraProbeUsb(const String &);
+        ultraProbeUsb(nav.substring(6));
+        return true;
+    }
+    if(nav=="subscreen"){      // test S9: next .sub send screen runs dry (nothing radiated), Stop testable
+        extern void ultraSubDryScreen();
+        ultraSubDryScreen();
+        return true;
+    }
+    if(nav.startsWith("sleeptest:")){ // deep sleep with timer wake-up (seconds), checks display off + restart
+        const int s=constrain(int(nav.substring(10).toInt()),3,60);
+        Serial.printf("[Sleep] %d s\n",s);Serial.flush();delay(100);
+        esp_sleep_enable_timer_wakeup(uint64_t(s)*1000000);
+        extern void goToDeepSleep();
+        goToDeepSleep();
+        return true;
+    }
+    if(nav.startsWith("subgen:")){ // "subgen:<values>,<path>": own RAW test file with a known pattern
+        const int c=nav.indexOf(',');
+        const uint32_t n=nav.substring(7,c).toInt();
+        const String path=nav.substring(c+1);
+        if(c<0 || SD.exists(path)){Serial.println("[SUBGEN] vorhanden/Fehler");return true;}
+        File f=SD.open(path,FILE_WRITE);
+        if(!f){Serial.println("[SUBGEN] SD");return true;}
+        f.print("Filetype: Flipper SubGhz RAW File\nVersion: 1\nFrequency: 433920000\nPreset: FuriHalSubGhzPresetOok650Async\nProtocol: RAW\n");
+        uint64_t sum=0;String line;line.reserve(4600);
+        for(uint32_t i=0;i<n;++i){
+            const uint32_t d=200+(i*37)%800;
+            if(i%512==0)line=i?"\nRAW_Data:":"RAW_Data:";
+            line+=(i&1)?" -":" ";line+=String((unsigned long)d);sum+=d;
+            if(i%512==511 || i+1==n)f.print(line);
+        }
+        f.print("\n");f.close();
+        Serial.printf("[SUBGEN] n=%lu us=%llu\n",(unsigned long)n,sum);
         return true;
     }
     if(nav.startsWith("fdump:")){ // test liri23: any SD file as hex lines (no modal "too big")
@@ -336,6 +444,27 @@ uint32_t navCallback(cmd *c) {
         }
         f.close();
         Serial.println("[FDUMP] end");
+        return true;
+    }
+#if defined(USE_CANVAS)
+    if(nav=="fillhold:0" || nav=="fillhold:1"){ canvasFillHold(nav.endsWith("1")); return true; } // test: flicker with/without G1
+    if(nav=="pushlog"){ // test: last 128 panel updates: ms, first row, rows, background samples of 64, ms since the fill
+        canvasPushLog([](uint32_t ms,int y,int h,int blank,int held){ Serial.printf("[Push] %lu %d %d %d %d\n",(unsigned long)ms,y,h,blank,held); });
+        Serial.printf("[Push] end %lu\n",millis());
+        return true;
+    }
+    if(nav=="shot"){ ultraShot(); return true; } // screenshot for the design map (reads only)
+#endif
+    if(nav.startsWith("tilt:")){ // test: pretend a position for films, "nav tilt:0,4096,0"; "nav tilt:0" = sensor again
+        extern volatile int32_t ultraTiltFake[3];
+        int v[3]={0,0,0};
+        sscanf(nav.c_str()+5,"%d,%d,%d",&v[0],&v[1],&v[2]);
+        for(int i=0;i<3;i++) ultraTiltFake[i]=v[i];
+        return true;
+    }
+    if(nav.startsWith("vlook:")){ // test: copy what the player sends straight to the panel into the canvas (for «nav shot»)
+        extern volatile bool ultraVideoLook;
+        ultraVideoLook=nav.endsWith("1");
         return true;
     }
     if(nav.startsWith("escin:")){ // test: "nav escin:15000,3" = Esc after 15 s, 3x every 2 s (USB tools have no COM port)
@@ -358,6 +487,11 @@ uint32_t navCallback(cmd *c) {
         ultraPicUsb(nav.substring(4));
         return true;
     }
+    if(nav.startsWith("design")){ // E4 test: "nav design?" / "nav design!<hex>" (record, ab Neustart)
+        extern void ultraDesignUsb(const String &);
+        ultraDesignUsb(nav.substring(6));
+        return true;
+    }
     if(nav.startsWith("std:")){ // test: standard pictures (P3), plan/load, optional =<sd folder> offline
         extern void ultraStdUsb(const String &);
         ultraStdUsb(nav.substring(4));
@@ -369,6 +503,37 @@ uint32_t navCallback(cmd *c) {
     if(nav=="txresult"){ ultraSerialReport(); return true; }
     if(nav=="txguard"){ ultraSerialGuard(true); return true; }
     if(nav=="txstock"){ ultraSerialGuard(false); return true; }
+    if(nav.startsWith("grab:")){ // test: "nav grab:x1,y1,x2,y2[,x3,y3[,x4,y4]] ms" holds, then ms per leg
+        extern volatile int ultraFakeDrag[8], ultraFakePath;
+        extern volatile uint32_t ultraFakeDragFrom, ultraFakeDragMs;
+        int v[8]={0};
+        const int n=sscanf(nav.c_str()+5,"%d,%d,%d,%d,%d,%d,%d,%d",&v[0],&v[1],&v[2],&v[3],&v[4],&v[5],&v[6],&v[7]);
+        if(n<4 || n%2){ Serial.println("[Touch] use nav grab:x1,y1,x2,y2[,...] ms"); return true; }
+        for(int i=0;i<8;i++) ultraFakeDrag[i]=v[i];
+        ultraFakeDragMs=max(100,min(10000,dur));
+        ultraFakeDragFrom=millis();
+        ultraFakePath=n/2;
+        return true;
+    }
+    if(nav.startsWith("drag:")){ // test: "nav drag:x1,y1,x2,y2[,x3,y3,x4,y4] ms"
+        extern volatile int ultraFakeDrag[8];
+        extern volatile uint32_t ultraFakeDragFrom, ultraFakeDragMs;
+        extern volatile uint8_t ultraFakeDragN;
+        int v[8]={0}, n=0;
+        String rest=nav.substring(5);
+        while(n<8 && rest.length()){
+            const int c=rest.indexOf(',');
+            v[n++]=(c<0?rest:rest.substring(0,c)).toInt();
+            rest=c<0?String():rest.substring(c+1);
+        }
+        if(n!=4 && n!=8){ Serial.println("[Touch] use nav drag:x1,y1,x2,y2[,x3,y3,x4,y4] ms"); return true; }
+        for(int i=0;i<8;i++) ultraFakeDrag[i]=v[i];
+        ultraFakeDragMs=max(60,min(10000,dur));
+        ultraFakeDragFrom=millis();
+        ultraFakeDragN=n/4;
+        Serial.printf("[Touch] drag %d finger %u ms\n",n/4,(unsigned)ultraFakeDragMs);
+        return true;
+    }
     if(nav.startsWith("touch:")){ // test: "nav touch:x,y ms" = finger at x,y for ms
         extern volatile int ultraFakeTouchX, ultraFakeTouchY;
         extern volatile uint32_t ultraFakeTouchUntil;

@@ -139,6 +139,11 @@ bool _connectToWifiNetwork(const String &ssid, const String &pwd, int32_t channe
 }
 
 bool _setupAP() {
+    // FB7: the hotspot needs the same memory as a connection and was started unchecked
+    if (WiFi.getMode() == WIFI_MODE_NULL && !radioHasMemForWifi()) {
+        displayError(radioLowRamError("Low RAM: free BLE/SD"));
+        return false;
+    }
     IPAddress AP_GATEWAY(172, 0, 0, 1);
     WiFi.softAPConfig(AP_GATEWAY, AP_GATEWAY, IPAddress(255, 255, 255, 0));
     WiFi.softAP(bruceConfig.wifiAp.ssid, bruceConfig.wifiAp.pwd, 6, 0, 4, false);
@@ -188,8 +193,7 @@ bool wifiConnectMenu(wifi_mode_t mode) {
 
     switch (mode) {
         case WIFI_AP: // access point
-            WiFi.mode(WIFI_AP);
-            return _setupAP();
+            return _setupAP(); // softAP() switches the mode on, after the memory check
             break;
 
         case WIFI_STA: { // station mode
@@ -240,8 +244,14 @@ bool wifiConnectMenu(wifi_mode_t mode) {
                             default: encryptionTypeStr = "Unknown"; break;
                         }
 
+#if __has_include(<ultra_ui.h>)
+                        if(encryptionTypeStr=="Open")encryptionTypeStr="Offen";
+                        if(encryptionTypeStr=="Unknown")encryptionTypeStr="Unbekannt";
+                        String optionText=ssid+"\n"+String(rssi)+" dBm · Kanal "+String(ch)+" · "+encryptionTypeStr;
+#else
                         String optionText = encryptionPrefix + ssid + "(" + String(rssi) + "|" +
                                             encryptionTypeStr + "|ch." + String(ch) + ")";
+#endif
 
                         options.push_back(
                             {optionText.c_str(),
@@ -258,7 +268,11 @@ bool wifiConnectMenu(wifi_mode_t mode) {
                 options.push_back({"Hidden SSID", [&selHidden]() { selHidden = true; }});
                 addOptionToMainMenu();
 
+#if __has_include(<ultra_ui.h>)
+                loopOptions(options,MENU_TYPE_SUBMENU,"WLAN-Netze");
+#else
                 loopOptions(options);
+#endif
                 options.clear();
 
                 if (returnToMenu) {

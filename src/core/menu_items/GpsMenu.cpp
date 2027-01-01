@@ -2,11 +2,24 @@
 #include "core/display.h"
 #include "core/settings.h"
 #include "core/utils.h"
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_menu_state.h"
+#endif
 #include "modules/gps/gps_tracker.h"
 #include "modules/gps/wardriving.h"
 #include <math.h>
 
 void GpsMenu::optionsMenu() {
+#if __has_include(<ultra_ui.h>)
+    // S21 · Tracker · Tracks · Wardriving › · Wardriving-Dateien · Einstellungen › (baud rate only there)
+    options = {{"GPS Tracker", [=]() { GPSTracker(); }}, {"Wardriving", [this]() { wardrivingMenu(); }}};
+    { extern void ultraModuleExtras(const char *, std::vector<Option> &); ultraModuleExtras("GPS", options); }
+    std::swap(options[1], options[2]);         // the tracks next to the tracker
+    options.push_back({"Einstellungen", [this]() { configMenu(); }});
+    returnToMenu = false; // was set by addOptionToMainMenu(); no English "Main Menu" row here
+    { extern void ultraStayInMenu(const char *); ultraStayInMenu("GPS"); }
+    return;
+#endif
     options = {
         {"Wardriving",  [this]() { wardrivingMenu(); }},
 #if !defined(LITE_VERSION)
@@ -25,16 +38,39 @@ void GpsMenu::wardrivingMenu() {
         {"Scan WiFi Networks", []() { Wardriving(true, false); }},
         {"Scan BLE Devices",   []() { Wardriving(false, true); }},
         {"Scan Both",          []() { Wardriving(true, true); } },
+#if !__has_include(<ultra_ui.h>) // the footer goes back; this row opened the parent a second time
         {"Back",               [this]() { optionsMenu(); }      },
+#endif
     };
 
+#if __has_include(<ultra_ui.h>)
+    { extern void ultraStayInMenu(const char *); ultraStayInMenu("Wardriving"); }
+#else
     loopOptions(options, MENU_TYPE_SUBMENU, "Wardriving");
+#endif
 }
 void GpsMenu::configMenu() {
+#if __has_include(<ultra_ui.h>)
+    int index = 0;
+    while (!(returnToMenu && ultraUnwind()) && !ultraStopping()) { // M5: Back from a value returns here
+        std::vector<Option> o = {
+            {"Baudrate: " + String(bruceConfigPins.gpsBaudrate), setGpsBaudrateMenu},
+            {"GPS Pins", [=]() { setUARTPinsMenu(bruceConfigPins.gps_bus); }},
+        };
+        ultraChildBack = false;
+        index = loopOptions(o, MENU_TYPE_SUBMENU, "GPS Config", index);
+        if (index < 0) break;
+    }
+    return;
+#endif
     options = {
+#if !__has_include(<ultra_ui.h>)
         {"Baudrate", setGpsBaudrateMenu                                 },
+#endif
         {"GPS Pins", [=]() { setUARTPinsMenu(bruceConfigPins.gps_bus); }},
+#if !__has_include(<ultra_ui.h>) // the footer goes back; this row opened the parent a second time
         {"Back",     [this]() { optionsMenu(); }                        },
+#endif
     };
 
     loopOptions(options, MENU_TYPE_SUBMENU, "GPS Config");

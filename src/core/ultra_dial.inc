@@ -57,12 +57,43 @@ static int sparkWidth(const char *s) {
 }
 static char dialLine[64]="";
 static volatile bool dialPending=false;
-static bool menuHit(int x,int y){
-    const int dx=max(0,abs(x-tftWidth/2)-78);
-    const int dy=y-(tftHeight+TOUCH_FOOTER_HEIGHT)/2-125;
-    return dx*dx+dy*dy<=33*33 && dy<33 && x<tftWidth/2+111;
+// E5: Zustand fuer den neuen Zeichner (auch fuer Treffer: gleiche Tabelle wie die Zeichnung).
+static UltraFace::State faceState(bool quiet,bool running){
+    UltraFace::State st;
+    const int w=tftWidth,h=tftHeight+TOUCH_FOOTER_HEIGHT;
+    const auto &design=SparkUI::current();
+    const auto &p=SparkUI::dial();
+    st.landscape=w>h; st.dim=quiet; st.style=design.face<SparkUI::Faces?design.face:0;
+    // Ruheuhr: Automatisch = Motiv des Stils; Schwarz = keins (sparkUI2 dim: 0 Auto, 1..7 Motive, 8 Schwarz)
+    static const uint8_t autoMotif[5]={1,4,5,6,7};
+    st.motif=design.dim==SparkUI::DimAuto?autoMotif[st.style]:design.dim>=SparkUI::Schwarz?0:design.dim;
+    st.accent=p.accent; st.secondary=p.secondary; st.active=p.active;
+    const auto &id=design.dial.id;
+    using namespace DialColors;
+    if(id[Digits]<SparkUI::Auto) st.digits=SparkUI::swatches[id[Digits]].rgb;
+    if(id[Colon]<SparkUI::Auto) st.colon=SparkUI::swatches[id[Colon]].rgb;
+    if(id[DateInk]<SparkUI::Auto) st.date_ink=SparkUI::swatches[id[DateInk]].rgb;
+    if(id[Charge]<SparkUI::Auto) st.charge=SparkUI::swatches[id[Charge]].rgb;
+    st.task=running?"":nullptr;
+    return st;
 }
-static void dial(const tm &now,bool quiet,const char *tool=nullptr,const char *state=nullptr) {
+// B4: new MeshCore messages use the session field of the face: «Mesh · 2 neu», a tap opens MeshCore.
+static unsigned faceNews=0;               // what the face shows right now
+static bool newsChanged(){ return faceNews!=UltraMC::unread(); }
+static bool menuHit(int x,int y){
+    return UltraFace::menuRect(faceState(false,faceNews>0)).contains(x,y);
+}
+static bool newsHit(int x,int y){
+    return faceNews && UltraFace::taskRect(faceState(false,true)).contains(x,y);
+}
+// Laufende Sitzung: Sitzungsfeld oder kleiner Menueknopf fuehren zurueck ins Werkzeug (wie bisher die Kapsel).
+static bool sessionHit(int x,int y){
+    const auto st=faceState(false,true);
+    return UltraFace::taskRect(st).contains(x,y) || UltraFace::menuRect(st).contains(x,y);
+}
+static uint16_t *faceBuf=nullptr;
+static int faceBufW=0,faceBufH=0;
+static void dialOld(const tm &now,bool quiet,const char *tool,const char *state) {
     const int w=tftWidth,h=tftHeight+TOUCH_FOOTER_HEIGHT;
     const int cx=w/2+(quiet?(now.tm_min%5-2)*2:0);
     const int cy=h/2+(quiet?(now.tm_min%3-1)*3:0);
@@ -109,20 +140,12 @@ static void dial(const tm &now,bool quiet,const char *tool=nullptr,const char *s
         small(weekday,dateX,dateY,dateInk);
         small(day,dateX,dateY+35,dateInk);
         paintLabel(clock,cx,cy+12,digits,under(digits),true,dots,1,true);
-        if(design.minutes) {
-            const uint16_t rail=pic?contrast(digits):legibleBase(digits,bg);
-            if(rail!=bg || pic)tft.fillRoundRect(cx-155,cy+20,310,17,7,rail);
-            for(int i=0;i<60;i++) {
-                int height=i%5?5:10;
-                tft.fillRoundRect(cx-149+i*5,cy+33-height,3,height,1,i<=now.tm_min?digits:blend(digits,rail,2));
-            }
-        }
         // Centre the complete row, including the optional alarm. 14 px after the terminal.
         snprintf(charge,sizeof(charge),"%d %%",battery);
         const bool alarmOn=alarmMinute.load()>=0;
         const int textW=sparkWidth(charge),symbolW=38,gap=14;
         const int left=cx-(symbolW+gap+textW+(alarmOn?42:0))/2;
-        const int mid=cy+(design.minutes?62:52);
+        const int mid=cy+52; // E4: Minutenleiste entfällt (Plan §7.2)
         const uint16_t base=themed?legibleBase(power,p.surface):(pic?contrast(power):legibleBase(power,bg));
         if(themed) {
             const int width=2*(cx-left)+32;
@@ -193,4 +216,60 @@ static void dialLog(){
     if(!dialPending) return;
     dialPending=false;
     Serial.println(dialLine);
+}
+
+// E5/E6: neue Zifferblaetter. Hintergrund (Szene/Bild) aus dem PSRAM-Cache, alles Weitere aus
+// ultra_face.h in einen eigenen Puffer, dann ein pushImage. Fehlt Speicher -> bisheriger Weg.
+static void dial(const tm &now,bool quiet,const char *tool=nullptr,const char *state=nullptr,bool mail=false) {
+    const int w=tftWidth,h=tftHeight+TOUCH_FOOTER_HEIGHT;
+    const int battery=getBattery();
+    const bool pic=!quiet && ::ultraPicFaceReady();
+    // B5: loop task and UltraOverlay share faceBuf. Without the lock a dimmed face came out half black.
+    GuitionCanvasGuard frame;
+    if(!faceBuf || faceBufW*faceBufH<w*h){
+        if(faceBuf) ::ultraPsFree(faceBuf);
+        faceBuf=(uint16_t*)::ultraPsAlloc((size_t)w*h*2);
+        faceBufW=faceBuf?w:0; faceBufH=faceBuf?h:0;
+        UltraFace::allocHook()=::ultraPsAlloc;
+    }
+    const uint16_t *bgpx=pic?::ultraPicFacePixels(w,h):nullptr;
+    if(!faceBuf || (pic && !bgpx)){ dialOld(now,quiet,tool,state); return; }
+    static const char *days[]={"So","Mo","Di","Mi","Do","Fr","Sa"};
+    static const char *months[]={"Jan","Feb","M\344r","Apr","Mai","Jun","Jul","Aug","Sep","Okt","Nov","Dez"};
+    char day[32],task[48];
+    snprintf(day,sizeof(day),"%s \267 %d. %s",days[(unsigned)now.tm_wday<7?now.tm_wday:0],now.tm_mday,
+             months[(unsigned)now.tm_mon<12?now.tm_mon:0]);
+    auto st=faceState(quiet,tool!=nullptr);
+    st.mail=mail;
+    st.hour=bruceConfig.clock24hr?now.tm_hour:(now.tm_hour+11)%12+1;
+    st.minute=now.tm_min; st.h12=!bruceConfig.clock24hr; st.pm=now.tm_hour>=12;
+    st.battery=battery; st.date=day;
+    if(tool){ snprintf(task,sizeof(task),"%s%s%s",tool,state&&*state?" \267 ":"",state?state:""); st.task=task; }
+    // Hintergrund: Szene oder eigenes Bild (Groesse = Bildschirm), sonst Schwarz (Zeit bleibt lesbar)
+    if(bgpx) memcpy(faceBuf,bgpx,(size_t)w*h*2);
+    else memset(faceBuf,0,(size_t)w*h*2);
+    UltraFace::Fb fb{faceBuf,w,h};
+    UltraFace::render(fb,st);
+    {
+        const bool swap=tft.getSwapBytes();
+        tft.setSwapBytes(true);
+        tft.pushImage(0,0,w,h,faceBuf);
+        tft.setSwapBytes(swap);
+    }
+    char sig[64];
+    snprintf(sig,sizeof(sig),"[Dial] %s %02d:%02d s%d m%d %s%s",quiet?"dim":"active",st.hour,st.minute,st.style,
+             st.motif,bgpx?"pic":"black",tool?" tool":"");
+    static bool lastTool=false;
+    if(strcmp(sig,dialLine) || lastTool!=(tool!=nullptr)){
+        strlcpy(dialLine,sig,sizeof(dialLine));
+        lastTool=tool!=nullptr;
+        dialPending=true;
+    }
+}
+// The resting or idle face: nothing runs, so the session field is free for new messages.
+static void idleDial(const tm &now,bool quiet){
+    faceNews=UltraMC::unread();
+    char n[12];
+    if(faceNews>99) strlcpy(n,"99+",sizeof(n)); else snprintf(n,sizeof(n),"%u neu",faceNews);
+    if(faceNews) dial(now,quiet,"Mesh",n,true); else dial(now,quiet);
 }

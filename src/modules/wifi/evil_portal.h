@@ -2,22 +2,22 @@
 #define __EVIL_PORTAL_H__
 
 #include <DNSServer.h>
-#include <ESPAsyncWebServer.h>
+#include <WebServer.h>
 #include <globals.h>
 #include <WiFiType.h>
 
+// Weg 2 (23.12.2026): synchroner WebServer statt AsyncWebServer/AsyncTCP.
+// stop() gibt Port 80 SOFORT frei und NetworkServer::begin() setzt SO_REUSEADDR
+// -> kein ERR_USE (-8) beim Neustart, auch wenn eine alte Handy-Verbindung noch
+// in TIME_WAIT haengt. _server ist protected -> Subklasse liest den echten
+// Listen-Status fuer die ehrliche Fehleranzeige.
+class PortalWebServer : public WebServer {
+public:
+    explicit PortalWebServer(uint16_t port = 80) : WebServer(port) {}
+    bool isListening() { return (bool)_server; }
+};
+
 class EvilPortal {
-    class CaptiveRequestHandler : public AsyncWebHandler {
-    public:
-        CaptiveRequestHandler(EvilPortal *portal) : _portal(portal) {}
-        virtual ~CaptiveRequestHandler() { _portal = nullptr; }
-        bool canHandle(AsyncWebServerRequest *request) { return true; }
-        void handleRequest(AsyncWebServerRequest *request);
-
-    private:
-        EvilPortal *_portal;
-    };
-
 public:
     EvilPortal(
         String tssid = "", uint8_t channel = 6, bool deauth = false, bool verifyPwd = false,
@@ -36,7 +36,6 @@ public:
     String getCapturedPassword();
 
     DNSServer &getDNSServer() { return *dnsServer; }
-    AsyncWebServer &getWebServer() { return webServer; }
     String getApName() { return apName; }
     uint8_t getChannel() { return _channel; }
     bool isBackgroundMode() { return _backgroundMode; }
@@ -62,7 +61,7 @@ private:
     wifi_mode_t _originalWifiMode;
     bool _wifiWasConnected;
 
-    AsyncWebServer webServer;
+    PortalWebServer webServer;
 
     DNSServer *dnsServer = nullptr;
     IPAddress apGateway;
@@ -81,8 +80,6 @@ private:
     bool verifyPass = false;
     bool _pendingWifiRestart = false;
 
-    CaptiveRequestHandler *_captiveHandler = nullptr;
-
     uint16_t _baseDurationSec = 15;
     uint16_t _extendedDurationSec = 60;
     unsigned long _lastActivityTime = 0;
@@ -90,8 +87,8 @@ private:
     unsigned long _launchTime = 0;
     unsigned long _lastPageViewTime = 0;
 
-    void portalController(AsyncWebServerRequest *request);
-    void credsController(AsyncWebServerRequest *request);
+    void portalController();
+    void credsController();
 
     bool verifyCreds(String &Ssid, String &Password);
     void restartWiFi(bool reset = true);

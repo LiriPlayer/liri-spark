@@ -1430,7 +1430,7 @@ int ST25R3916::load() {
     if (!getFsStorage(fs)) return FAILURE;
 
     String filepath = loopSD(*fs, true, "RFID|NFC", "/BruceRFID");
-    if (filepath.length() == 0) return FAILURE;
+    if (filepath.length() == 0) return TAG_NOT_PRESENT; // cancelled, not an error
 
     return loadFromFile(filepath);
 }

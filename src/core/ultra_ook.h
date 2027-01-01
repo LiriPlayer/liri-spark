@@ -6,13 +6,14 @@
 // Internally L = 255 - raw (0.5 dB units, larger = stronger).
 #pragma once
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace UltraOok {
 
 constexpr uint32_t blockUs=10000;      // noise floor block
 constexpr int floorSpan=4;             // floor = min of block p20 over +-4 blocks (+-40 ms)
-constexpr int maxBlocks=512;           // up to 5.12 s of samples
+constexpr int maxBlocks=4096;          // up to 40.96 s of samples (erhöht, PSRAM vorhanden)
 constexpr uint32_t quietUs=6000;       // OFF >= 6 ms separates messages
 constexpr uint32_t longOnUs=20000;     // ON > 20 ms = carrier or floor step, not an OOK pulse
 constexpr int minPulses=8;             // a complete message needs at least 8 ON pulses
@@ -98,13 +99,18 @@ static void levels(const uint32_t *t,const uint8_t *raw,uint32_t n,uint32_t wind
     if(blocks>maxBlocks)blocks=maxBlocks;
     lv.blocks=blocks;
     // Static scratch: keeps ~2.5 KB off the small tool stack. Single caller at a time.
-    static uint16_t h[256],fh[256],sh[256];
-    static int16_t p20[maxBlocks];
-    static uint8_t spread[maxBlocks],lower[maxBlocks];
+    // 24.12.2026: 16 KB from the heap (PSRAM on the watch) instead of static internal RAM, which
+    // WiFi needs. Allocated once, on the first evaluation.
+    static int16_t *p20=nullptr;
+    if(!p20)p20=(int16_t*)malloc(size_t(maxBlocks)*4+3*256*sizeof(uint16_t));
+    if(!p20){lv.blocks=1;lv.onDelta=lv.offDelta=255;return;} // nothing detected, no crash
+    uint8_t *const spread=(uint8_t*)(p20+maxBlocks),*const lower=spread+maxBlocks;
+    uint16_t *const h=(uint16_t*)(p20+2*maxBlocks),*const fh=h+256,*const sh=fh+256; // B6: same block, was static internal RAM
+    constexpr size_t histBytes=256*sizeof(uint16_t);
     uint32_t i=0;
     int known=0;
     for(int b=0;b<blocks;b++){
-        memset(h,0,sizeof(h));
+        memset(h,0,histBytes);
         int total=0;
         const uint32_t end=b+1==blocks?0xffffffffu:uint32_t(b+1)*blockUs;
         for(;i<n && t[i]<end;i++)if(raw[i]){++h[level(raw[i])];++total;}
@@ -115,11 +121,11 @@ static void levels(const uint32_t *t,const uint8_t *raw,uint32_t n,uint32_t wind
         ++known;
     }
     // Median floor and noise across known blocks (counting sort, 256 levels).
-    memset(fh,0,sizeof(fh));memset(sh,0,sizeof(sh));
+    memset(fh,0,histBytes);memset(sh,0,histBytes);
     for(int b=0;b<blocks;b++)if(p20[b]>=0){++fh[p20[b]];++sh[spread[b]];}
     lv.floorMedian=known?pct(fh,known,50):0;
     lv.noise=known?pct(sh,known,25):0;
-    memset(sh,0,sizeof(sh));
+    memset(sh,0,histBytes);
     for(int b=0;b<blocks;b++)if(p20[b]>=0)++sh[lower[b]];
     if(known && 3*pct(sh,known,50)<lv.noise)lv.noise=3*pct(sh,known,50);
     if(lv.noise<2)lv.noise=2;
@@ -304,7 +310,7 @@ static const char *whyText(uint8_t why){
 
 // ---------- 3 · file format "LSOK" v1 (see FORMAT.md) ----------
 constexpr uint16_t fileVersion=1,headerBytes=80;
-constexpr uint32_t maxFileSegs=4096;
+constexpr uint32_t maxFileSegs=65535;  // Maximal 4096 Segmente —chip-seitig maximal (16-bit), chip kann es
 struct Meta {
     uint32_t freqHz=0;uint8_t modem=1,antenna=0;uint16_t rxBw100Hz=1562;
     uint16_t flags=0; // 1 overflow, 2 aborted, 4 segment list full

@@ -30,7 +30,7 @@ uint32_t ultraToolInstance();
 // progress for 150 ms -> wait 0 ms (output is dropped while nobody reads);
 // the ring drains again -> short 10 ms wait, so a reading PC gets everything.
 namespace SerialGuard {
-static constexpr int txSize=2048;          // set in setup() before Serial.begin()
+static constexpr int txSize=ULTRA_SERIAL_BUFFER;          // set in setup() before Serial.begin()
 static constexpr uint32_t flowWaitMs=10;   // host reading
 static constexpr uint32_t stockWaitMs=100; // HWCDC default, only for the USB test
 static volatile bool enabled=true;
@@ -107,6 +107,7 @@ void ultraSerialTest(int seconds){SerialGuard::test(seconds);}
 void ultraSerialReport(){SerialGuard::report();}
 void ultraSerialGuard(bool on){SerialGuard::setEnabled(on);}
 
+volatile bool ultraCore0Busy=false;   // E1: a gapless recording owns core 0
 namespace Session {
 // Frames of the loop task. 'M' menu, 'T' tool callback, 'W' callback that is
 // currently only showing a menu (wrapper or a tool's own setup dialog).
@@ -121,10 +122,12 @@ static char status[32]="";
 static volatile int mode=0;
 static volatile int hold=-1;          // -1 none, 0..1000 progress, 1001 stopping, 1002 failed, 1003 restarting
 static volatile bool dirty=false;
+static volatile bool urgent=false;    // FF17: the dimmed face must not wait 15 s for this status
 static volatile bool attention=false; // a tool (alarm / finished timer) demands its own view: no auto overlay
 static volatile uint32_t stopTarget=0;
 static volatile bool naturalEnd=false;
 static TaskHandle_t painter=nullptr;
+static TaskHandle_t painter1=nullptr;  // E1: same painter on core 1, only while core 0 belongs to a recording
 static volatile uint32_t restartAt=0;   // millis() of the planned rescue restart (hold 1002)
 static volatile uint32_t hintUntil=0;   // 13f: short tap on "Stopp" -> "Halten = beenden" for 2 s
 
@@ -132,26 +135,35 @@ static int toolIndex(){ // innermost frame that is really running
     for(int i=min((int)depth,maxFrames)-1;i>=0;i--) if(frames[i].kind=='T') return i;
     return -1;
 }
-static void wake(){dirty=true; if(painter) xTaskNotifyGive(painter);}
+static volatile bool lifted=false;   // B5: arm raised while dimmed -> bright face for 5 s
+static void wake(){dirty=true; if(painter) xTaskNotifyGive(painter); if(painter1) xTaskNotifyGive(painter1);}
 
+static volatile bool painting0=false;   // FF17: the painter of core 0 is at work
 static void paintTask(void*){
     int lastMode=0,lastHold=-2,lastLeft=-1; bool lastQuiet=false,lastHint=false; uint32_t lastSecond=0,lastPaint=0,nextMinute=0;
     for(;;){
         ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(500));
+        struct Mark{const bool on=xPortGetCoreID()==0;Mark(){if(on)painting0=true;}~Mark(){if(on)painting0=false;}} mark;
+        if((xPortGetCoreID()==1)!=ultraCore0Busy){lastMode=0;continue;}   // the other painter is on duty
         const int m=mode;
         // Only this task switches the panel (13e): show() just sets the mode, so the
         // input task never waits for the display mutex and both cannot race.
         if(!m){if(canvasOverlayShown()) canvasOverlayShow(false); lastMode=0; continue;}
+        // Taken before the status is copied: a change in between paints once more instead of getting lost.
+        const bool changed=dirty,fast=urgent;dirty=false;urgent=false;
         char name[28]="",line[40]="";
         uint32_t since=0;
         portENTER_CRITICAL(&mux);
         int t=toolIndex();
         if(t>=0){memcpy(name,frames[t].name,sizeof(name));since=frames[t].since;}
         if(status[0]) strlcpy(line,status,sizeof(line));
+        if(t<0) for(int i=min((int)depth,maxFrames)-1;i>=0;i--) if(frames[i].kind=='W'){ // waits in its own menu
+            memcpy(name,frames[i].name,sizeof(name)); strlcpy(line,"Fertig",sizeof(line)); break;
+        }
         portEXIT_CRITICAL(&mux);
         if(!name[0]) strcpy(name,"Tool");
         const uint32_t secs=since?(millis()-since)/1000:0;
-        const bool quiet=dimmer;
+        const bool quiet=dimmer && !lifted;
         if(!line[0] && t>=0){
             if(secs>=3600) snprintf(line,sizeof(line),"%lu:%02lu h",(unsigned long)(secs/3600),(unsigned long)(secs/60%60));
             else if(quiet) snprintf(line,sizeof(line),"%lu min",(unsigned long)(secs/60)); // dimmed: minute cadence
@@ -174,10 +186,9 @@ static void paintTask(void*){
         const uint32_t nowMs=millis();
         bool due;
         if(h==1002) due=left!=lastLeft;
-        else if(quiet) due=(m==1 && nextMinute && int32_t(nowMs-nextMinute)>=0) || (dirty && nowMs-lastPaint>=15000);
+        else if(quiet) due=(m==1 && nextMinute && int32_t(nowMs-nextMinute)>=0) || (changed && nowMs-lastPaint>=(fast?1000u:15000u));
         else due=((m==1 || m==4) && secs!=lastSecond);
-        if(!structural && !due && !(dirty && !quiet)) continue;
-        dirty=false;
+        if(!structural && !due && !(changed && !quiet)){if(changed)dirty=true;if(fast)urgent=true;continue;}
         const int sec=ultraOverlayPaint(m,quiet,name,line,h);
         nextMinute=sec>=0?millis()+uint32_t(60-sec)*1000UL+100:0;
         if(mode && !canvasOverlayShown() && !canvasOverlayShow(true)){mode=0;Serial.println("[Home] overlay failed");}
@@ -186,6 +197,14 @@ static void paintTask(void*){
 }
 static void ensurePainter(){
     if(!painter) xTaskCreatePinnedToCore(paintTask,"UltraOverlay",6144,nullptr,1,&painter,0);
+    if(ultraCore0Busy && !painter1) xTaskCreatePinnedToCore(paintTask,"UltraOverlay1",6144,nullptr,1,&painter1,1);
+}
+// FF17: before a task that hardly ever pauses starts on core 0. A painter caught there would keep the display lock.
+static void claimCore0(){
+    ultraCore0Busy=true;
+    if(mode)ensurePainter();
+    for(int i=0;i<1500 && painting0;++i)delay(1);
+    wake();
 }
 static void show(int m){
     // The painter draws first and only then switches the panel over, so a
@@ -252,6 +271,7 @@ void ultraFramePush(bool tool,const char *name){
     }
     depth++;
     portEXIT_CRITICAL(&mux);
+    if(!tool && mode) wake(); // U27 (4): e.g. a scan finished behind the face and shows its list
 }
 void ultraFramePop(){
     using namespace Session;
@@ -277,6 +297,14 @@ void ultraFramePop(){
         attention=false; // the tool that asked for the screen is gone
         wake();
     }
+}
+String ultraMenuOwner(){
+    using namespace Session;
+    char name[28]="";
+    portENTER_CRITICAL(&mux);
+    for(int i=min((int)depth,maxFrames)-1;i>=0 && !name[0];i--) if(frames[i].kind!='M') memcpy(name,frames[i].name,sizeof(name));
+    portEXIT_CRITICAL(&mux);
+    return String(name);
 }
 // A tool that runs its own menu loop (e.g. Liri remote) stays a session.
 void ultraFrameKeep(){
@@ -309,8 +337,11 @@ void ultraToolStatus(const char *s){
     portEXIT_CRITICAL(&mux);
     if(mode) wake();
 }
+void ultraToolNews(const char *s){Session::urgent=true;ultraToolStatus(s);}
+void ultraCore0Claim(){Session::claimCore0();}
 bool ultraOverlayActive(){return Session::mode==1;}
 bool ultraOverlayBusy(){return Session::mode!=0;}
+void ultraOverlayLift(bool on){if(Session::lifted!=on){Session::lifted=on;if(Session::mode)Session::wake();}}
 
 // ---- requests (input task, serial) ----
 void ultraRequestHome(){
@@ -328,7 +359,7 @@ void ultraRequestHome(){
     returnToMenu=true;
 }
 void ultraOverlayOpen(){
-    if(!Session::mode || Session::hold>1000 || !ultraToolRunning()) return;
+    if(!Session::mode || Session::hold>1000 || !ultraInApp()) return; // also a tool waiting in its own menu
     Serial.println("[Home] open tool");
     Session::attention=false;
     Session::hold=-1;
@@ -338,7 +369,7 @@ void ultraOverlayOpen(){
 // POWER (upper) short: toggle between the running tool and the watch face.
 void ultraToggleHome(){
     if(ultraRinging()){ultraSilence();return;}
-    if(ultraToolRunning() && Session::mode==1){ ultraOverlayOpen(); return; } // face is up -> back into the tool
+    if(ultraInApp() && Session::mode==1){ ultraOverlayOpen(); return; } // face is up -> back into the tool
     ultraRequestHome(); // otherwise show the face (or unwind menus)
 }
 // BOOT hold progress: -1 cancel, 0..1000. Shown over the face or the tool view.
@@ -382,7 +413,9 @@ bool ultraRequestStop(uint32_t instance){
 }
 bool ultraStopping(){return stopSince.load()!=0;}
 
+void ultraUsbWatch();   // ultra_sleep.inc
 static void ultraService(){
+    ultraUsbWatch();
     using namespace Session;
     // The hang escalation (countdown, restart) lives in the rescue esp_timer.
     // Here only the tool's own exit path is asked again and again.

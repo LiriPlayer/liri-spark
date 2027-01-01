@@ -17,6 +17,7 @@ EspConnection::~EspConnection() {
     esp_now_unregister_recv_cb();
 
     esp_now_deinit();
+    if (wifiWasOff) WiFi.mode(WIFI_OFF); // M3: the radio stayed on after every transfer
 }
 
 bool EspConnection::beginSend() {
@@ -26,9 +27,10 @@ bool EspConnection::beginSend() {
 
     sendPing();
 
-    loopOptions(peerOptions);
+    const bool cancelled = loopOptions(peerOptions) < 0;
 
     peerOptions.clear();
+    if (cancelled) return false; // the default address is broadcast: backing out must not send
 
     if (!setupPeer(dstAddress)) {
         displayError("Failed to add peer");
@@ -40,6 +42,7 @@ bool EspConnection::beginSend() {
 }
 
 bool EspConnection::beginEspnow() {
+    wifiWasOff = WiFi.getMode() == WIFI_MODE_NULL;
     WiFi.mode(WIFI_STA);
 
     if (esp_now_init() != ESP_OK) {

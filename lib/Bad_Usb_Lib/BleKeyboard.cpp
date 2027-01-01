@@ -175,7 +175,7 @@ void BleKeyboard::begin(const uint8_t *layout, uint16_t showAs) {
     hid->setPnp(0x02, vid, pid, version);
     hid->setHidInfo(0x00, 0x01);
 
-    BLEDevice::setSecurityAuth(true, true, true);
+    BLEDevice::setSecurityAuth(true, !justWorks, true);
 
     hid->setReportMap((uint8_t *)_hidReportDescriptor, sizeof(_hidReportDescriptor));
     hid->startServices();
@@ -218,6 +218,15 @@ void BleKeyboard::end(void) {
 }
 
 bool BleKeyboard::isConnected(void) { return this->connected; }
+
+bool BleKeyboard::justWorks = false;
+bool BleKeyboard::advertise() {
+    if (connected || !advertising || advertising->isAdvertising()) return false;
+    return advertising->start();
+}
+void BleKeyboard::secure() {
+    if (connected && !encrypted && connHandle != 0xFFFF) NimBLEDevice::startSecurity(connHandle);
+}
 
 void BleKeyboard::setBatteryLevel(uint8_t level) {
     this->batteryLevel = level;
@@ -421,16 +430,23 @@ size_t BleKeyboard::write(const uint8_t *buffer, size_t size) {
     return n;
 }
 void BleKeyboard::ServerCallbacks::onConnect(NimBLEServer *pServer, NimBLEConnInfo &connInfo) {
+    parent->encrypted = false;
+    parent->m_subCount = 0; // a bonded host is restored with its own subscribe events
+    parent->connHandle = connInfo.getConnHandle();
     parent->connected = true;
     Serial.println("BRUCE KEYBOARD: lib connected");
 }
 void BleKeyboard::ServerCallbacks::onDisconnect(NimBLEServer *pServer, NimBLEConnInfo &connInfo, int reason) {
     parent->connected = false;
-    Serial.println("BRUCE KEYBOARD: lib disconnected");
+    parent->encrypted = false;
+    parent->m_subCount = 0;
+    parent->connHandle = 0xFFFF;
+    Serial.printf("BRUCE KEYBOARD: lib disconnected (0x%x)\n", reason);
 }
 void BleKeyboard::ServerCallbacks::onAuthenticationComplete(NimBLEConnInfo &connInfo) {
     if (connInfo.isEncrypted()) {
         Serial.println("BRUCE KEYBOARD: Paired successfully.");
+        parent->encrypted = true;
         parent->connected = true;
     } else {
         Serial.println("BRUCE KEYBOARD: Pairing failed");

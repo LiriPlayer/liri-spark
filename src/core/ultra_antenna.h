@@ -30,12 +30,21 @@ static bool selectPort(bool usb){
 }
 
 bool ultraSelectAntenna(bool usb){
-    const bool ok=UltraRF::selectPort(usb);
+    // E4 (25.12.2026): touch, clock and motion sensor use the same bus from other tasks. Without the lock their
+    // transfer could end up between our register write and read (4 of ~90 sends: "Funk nicht bereit").
+    bool ok=false;
+    for(int i=0;i<4 && !ok;++i){
+        if(i)delay(5*i);
+        inputLock();
+        ok=UltraRF::selectPort(usb);
+        inputUnlock();
+        if(!ok)Serial.printf("[SubGHz] antenna try %d failed\n",i+1);
+    }
     Serial.printf("[SubGHz] antenna=%s %s\n",usb?"USB-C":"Intern",ok?"OK":"Fehler");
     return ok;
 }
 
 // Strong Ultra override of the LoRa board hook, also checked by the chat.
 bool prepareBoardLoRaRadio(){
-    return ultraSelectAntenna(false) || ultraSelectAntenna(false);
+    return ultraSelectAntenna(false);
 }

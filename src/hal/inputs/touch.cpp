@@ -272,8 +272,20 @@ bool hal_touch_read(const DeviceTouch &cfg, BruceTouchPoint &out) {
         touch.setMirrorXY(cfg.MirrorX[r], cfg.MirrorY[r]);
         touchLastRot = r;
     }
+#if __has_include(<ultra_ui.h>)
+    // both fingers (pinch in the picture crop screen); the first one works as before
+    extern volatile int ultraTouch2X, ultraTouch2Y;
+    extern volatile uint8_t ultraTouchN;
+    int16_t xs[2] = {0, 0}, ys[2] = {0, 0};
+    const uint8_t fingers = touch.getPoint(xs, ys, 2);
+    ultraTouchN = fingers > 2 ? 2 : fingers;
+    if (!fingers) return false;
+    if (fingers > 1) { ultraTouch2X = xs[1]; ultraTouch2Y = ys[1]; }
+    const int16_t x = xs[0], y = ys[0];
+#else
     int16_t x = 0, y = 0;
     if (!touch.getPoint(&x, &y, 1)) return false;
+#endif
     out.x = x;
     out.y = y;
     out.pressed = true;

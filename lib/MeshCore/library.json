@@ -1,0 +1,7 @@
+{
+  "name": "MeshCore",
+  "version": "1.19.0",
+  "description": "MeshCore protocol core (MIT), companion-v1.19.0 a2921870, reduced to the chat client. Changes: see LIRI.md",
+  "dependencies": { "rweather/Crypto": "0.4.0" },
+  "build": { "srcDir": "src", "includeDir": "src", "flags": ["-w"] }
+}

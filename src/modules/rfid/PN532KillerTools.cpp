@@ -1,5 +1,8 @@
 #ifndef LITE_VERSION
 #include "PN532KillerTools.h"
+#if __has_include(<ultra_ui.h>)
+#include "modules/lora/ultra_mc_phone.h"
+#endif
 #include "PN532Killer.h"
 #include "apdu.h"
 #include "core/display.h"
@@ -732,6 +735,9 @@ public:
 bool PN532KillerTools::enableBleDataTransfer() {
     if (bleDataTransferEnabled) return true;
 
+#if __has_include(<ultra_ui.h>)
+    UltraPhone::yield(); // the MeshCore phone link uses the same Bluetooth stack
+#endif
     BLEDevice::init("BRUCE-PN532-BLE");
     pServer = BLEDevice::createServer();
     if (!pServer) {

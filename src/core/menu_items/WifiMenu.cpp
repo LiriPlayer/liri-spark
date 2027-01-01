@@ -47,7 +47,13 @@
 // global toggle - controls whether scanNetworks includes hidden SSIDs
 bool showHiddenNetworks = false;
 
+#if __has_include(<ultra_ui.h>)
+bool ultraWifiHub(std::vector<Option> &all); // S20: D+ start page (ultra_dplus.inc)
+void ultraWifiLabels(std::vector<Option> &o); // S21: German labels
+#endif
+
 void WifiMenu::optionsMenu() {
+  for (;;) {
     returnToMenu = false;
     options.clear();
     // Note: WiFi features will cleanly stop WebUI automatically when they start
@@ -110,12 +116,20 @@ void WifiMenu::optionsMenu() {
     options.push_back({"WiFi Pass Recovery", wifi_recover_menu});
 #endif
 
+#if __has_include(<ultra_ui.h>)
+    { extern void ultraModuleExtras(const char *, std::vector<Option> &); ultraModuleExtras("WiFi", options); }
+#endif
     options.push_back({"Config", [this]() { configMenu(); }});
 
     addOptionToMainMenu();
 
+#if __has_include(<ultra_ui.h>)
+    if (ultraWifiHub(options)) continue;
+#else
     loopOptions(options, MENU_TYPE_SUBMENU, "WiFi");
-
+#endif
+    break;
+  }
     options.clear();
 }
 
@@ -142,7 +156,12 @@ void WifiMenu::configMenu() {
                                evilOptions.push_back({"Allow /ssid access", setEvilAllowSetSsid});
                                evilOptions.push_back({"Display endpoints", setEvilAllowEndpointDisplay});
                                evilOptions.push_back({"Back", [this]() { configMenu(); }});
+#if __has_include(<ultra_ui.h>)
+                               ultraWifiLabels(evilOptions);
+                               loopOptions(evilOptions, MENU_TYPE_SUBMENU, "Evil-WLAN");
+#else
                                loopOptions(evilOptions, MENU_TYPE_SUBMENU, "Evil Wifi Settings");
+#endif
                            }});
 
     {
@@ -159,7 +178,12 @@ void WifiMenu::configMenu() {
         wifiOptions.push_back(opt);
     }
     wifiOptions.push_back({"Back", [this]() { optionsMenu(); }});
+#if __has_include(<ultra_ui.h>)
+    ultraWifiLabels(wifiOptions);
+    loopOptions(wifiOptions, MENU_TYPE_SUBMENU, "WLAN-Einstellungen");
+#else
     loopOptions(wifiOptions, MENU_TYPE_SUBMENU, "WiFi Config");
+#endif
 }
 
 void WifiMenu::drawIcon(float scale) {

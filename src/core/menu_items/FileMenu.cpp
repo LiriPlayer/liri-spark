@@ -5,19 +5,22 @@
 #include "core/wifi/webInterface.h"
 
 void ultraUsbDrive(); // ultra_usbdrive.inc
+void ultraRecentMenu(); // sd_functions.cpp
 
 void FileMenu::optionsMenu() {
     options.clear();
-    if (setupSdCard()) options.push_back({"SD Card", [=]() { loopSD(SD); }});
-    options.push_back({"LittleFS", [=]() { loopSD(LittleFS); }});
+    // S21: the card keeps its place; without a card the entry checks again instead of disappearing
+    if (setupSdCard()) options.push_back({"SD-Karte", [=]() { loopSD(SD); }});
+    else options.push_back({"SD-Karte fehlt: erneut pr\xC3\xBC" "fen", [this]() { optionsMenu(); }});
+    options.push_back({"Uhr-Speicher", [=]() { loopSD(LittleFS); }});
+    options.push_back({"Zuletzt", ultraRecentMenu});
     options.push_back({"WebUI", loopOptionsWebUi});
 
 #if defined(SOC_USB_OTG_SUPPORTED)
     options.push_back({"USB-Laufwerk", [=]() { ultraUsbDrive(); }}); // Liri: statt Bruce Mass Storage
 #endif
-    addOptionToMainMenu();
-
-    loopOptions(options, MENU_TYPE_SUBMENU, "Files");
+    // no «Hauptmenü» tile: same as «Zurück», and five tiles stay on one page
+    loopOptions(options, MENU_TYPE_SUBMENU, "Dateien");
 }
 void FileMenu::drawIcon(float scale) {
     clearIconArea();

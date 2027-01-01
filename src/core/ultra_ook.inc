@@ -4,7 +4,7 @@
 static SPIClass *meterBus=nullptr;   // set by withRadio for the direct RSSI path
 static bool ultraOokSlow=false;      // diagnostic fallback: read RSSI through RadioLib
 namespace Pulse {
-constexpr uint32_t windowUs=2000000, maxSamples=400000, minSamples=37500, maxSegs=4096;
+constexpr uint32_t windowUs=60000000, maxSamples=400000, minSamples=37500, maxSegs=65535;
 // One PSRAM block for samples, segments and the analysis. Freed when the panel closes.
 struct Store {
     void *block=nullptr;
@@ -40,7 +40,7 @@ static void capture(Module &mod,Store &st,Run &run){
     const int cs=bruceConfigPins.LoRa_bus.cs,busy=getLoraBusyPin();
     SPIClass *bus=meterBus;
     const bool slow=run.slow || !bus;
-    const SPISettings fast(8000000,MSBFIRST,SPI_MODE0);
+    const SPISettings fast(ULTRA_RADIO_SPI_HZ,MSBFIRST,SPI_MODE0);
     uint8_t tx[3]={RADIOLIB_SX126X_CMD_GET_RSSI_INST,0,0},rx[3];
     feedLoopWDT();
     const UBaseType_t prio=uxTaskPriorityGet(nullptr);
@@ -76,12 +76,12 @@ static void capture(Module &mod,Store &st,Run &run){
     run.n=n;run.windowUs=now<windowUs?now:windowUs;
 }
 // liri18-trig · «Auf Impuls»: same direct read as capture(), into a ring buffer until a pulse
-// (UltraOokTrig) plus 2 s, at most 10 min. Back/stop aborts. Nothing is drawn while it runs.
+// (UltraOokTrig) plus 2 s, at most 60 min. Back/stop aborts. Nothing is drawn while it runs.
 static void captureWait(Module &mod,Store &st,Run &run,uint32_t limitUs){
     const int cs=bruceConfigPins.LoRa_bus.cs,busy=getLoraBusyPin();
     SPIClass *bus=meterBus;
     const bool slow=run.slow || !bus;
-    const SPISettings fast(8000000,MSBFIRST,SPI_MODE0);
+    const SPISettings fast(ULTRA_RADIO_SPI_HZ,MSBFIRST,SPI_MODE0);
     uint8_t tx[3]={RADIOLIB_SX126X_CMD_GET_RSSI_INST,0,0},rx[3];
     static UltraOokTrig::Ring ring;
     ring.init(st.t,st.raw,st.cap);
@@ -257,15 +257,16 @@ static void msText(char *buf,size_t n,const char *pre,uint32_t us,const char *po
 }
 static int screen(const TuneGrid &g,int khz,const Store &st,const Run &run,const char *note,bool noteOk){
     char buf[64];
-    if(g.draw)tft.fillScreen(0);
+    if(g.draw){tft.fillScreen(0);ultraNavPages=1;ultraPaintNav(false,0,false);}
+    else if(g.key.tap && ultraNavHit(g.key.x,g.key.y)==1)return 99;
     snprintf(buf,sizeof(buf),"Impulse   %s MHz",MHz(khz).text);
-    g.text(-1,buf,mint);
+    g.text(-1,buf,radioAccent());
     if(!run.have){
-        g.text(0,"GFSK 156 kHz, Intern",muted);
+        g.text(0,"GFSK 156 kHz, Intern",SparkUI::menu().secondary);
         if(g.button(3,0,1,ultraOokSlow?"Messweg RadioLib":"Messweg direkt"))return 2;
-        g.text(1,"2 s, Warten (1x) oder Dauer",muted);
-        if(!note)g.text(2,"Eigenen Sender jetzt auslösen",muted);
-        if(note)g.text(2,note,noteOk?mint:orange);
+        g.text(1,"2 s, Warten (1x) oder Dauer",SparkUI::menu().secondary);
+        if(!note)g.text(2,"Eigenen Sender jetzt auslösen",SparkUI::menu().secondary);
+        if(note)g.text(2,note,noteOk?radioAccent():orange);
         if(g.button(4,0,3,"Messen 2 s",true))return 0;
         if(g.button(4,1,3,"Auf Impuls",true))return 3;
         if(g.button(4,2,3,"Dauer",true))return 4;
@@ -274,16 +275,16 @@ static int screen(const TuneGrid &g,int khz,const Store &st,const Run &run,const
         snprintf(buf,sizeof(buf),"%lu,%lu k/s   ",(unsigned long)(tm.rateHz/1000),(unsigned long)(tm.rateHz%1000/100));
         char gap[32];msText(gap,sizeof(gap),"Lücke ",tm.maxDt,"");
         strncat(buf,gap,sizeof(buf)-strlen(buf)-1);
-        g.text(0,buf,muted);
+        g.text(0,buf,SparkUI::menu().secondary);
         msText(buf,sizeof(buf),"",tm.minSegUs,"");
         char line[64];snprintf(line,sizeof(line),"%lu Impulse   ab %s",(unsigned long)r.pulses,buf);
-        g.text(1,line,white);
+        g.text(1,line,SparkUI::menu().text);
         const auto &d=run.dec;
         if(d.status==UltraOok::DecOk)snprintf(line,sizeof(line),"LSO1 %02X %02X %02X  x%u",d.data[0],d.data[1],d.data[2],unsigned(d.frames));
         else if(!r.pulses)snprintf(line,sizeof(line),"Kein Impuls erkannt");
         else snprintf(line,sizeof(line),"Unklar: %s",UltraOok::whyText(d.why));
-        g.text(2,line,d.status==UltraOok::DecOk?mint:orange);
-        if(note)g.text(3,note,noteOk?mint:orange);
+        g.text(2,line,d.status==UltraOok::DecOk?radioAccent():orange);
+        if(note)g.text(3,note,noteOk?radioAccent():orange);
         else if(tm.errors || tm.gaps || run.overflow || run.aborted){
             snprintf(line,sizeof(line),"%s%lu Fehler  %lu Lücken",run.aborted?"Abbruch  ":run.overflow?"Voll  ":"",
                      (unsigned long)tm.errors,(unsigned long)tm.gaps);
@@ -293,12 +294,12 @@ static int screen(const TuneGrid &g,int khz,const Store &st,const Run &run,const
         if(g.button(4,1,3,"Warten",true))return 3;
         if(g.button(4,2,3,run.saved?"Gespeichert":"Speichern",!run.saved))return 1;
     }
-    if(run.have){if(g.button(5,0,2,"Dauer"))return 4;}
-    if(g.button(5,run.have?1:0,run.have?2:1,"Zurück"))return 99;
+    if(run.have && g.button(5,0,1,"Dauer"))return 4;
     return -1;
 }
-// Returns an error text or nullptr. usb is forced back to the internal antenna.
+// Returns an error text or nullptr. Measures on the internal antenna; the meter gets its choice back (N5).
 static const char *panel(Module &mod,SX1262 &radio,int khz,bool &usb){
+    const bool wasUsb=usb;
     if(usb){
         if(radio.standby()!=RADIOLIB_ERR_NONE || !ultraSelectAntenna(false))return "Antennenfehler";
         usb=false;
@@ -320,10 +321,10 @@ static const char *panel(Module &mod,SX1262 &radio,int khz,bool &usb){
         TuneInput key=meterInput();
         if(key.back)break;
         if(ultraOverlayBusy()){dirty=true;delay(12);continue;}
-        const TuneGrid draw{int(tftWidth)-68,(int(tftHeight)-80)/6,{},true};
+        const TuneGrid draw{int(tftWidth)-68,(tftWidth>tftHeight?46:60),{},true};
         if(dirty){GuitionCanvasGuard frame;screen(draw,khz,st,run,note,noteOk);dirty=false;}
         if(!key.tap){delay(12);continue;}
-        const int action=screen({int(tftWidth)-68,(int(tftHeight)-80)/6,key,false},khz,st,run,note,noteOk);
+        const int action=screen({int(tftWidth)-68,(tftWidth>tftHeight?46:60),key,false},khz,st,run,note,noteOk);
         lastInput=millis();
         if(action==99)break;
         if(action==0){
@@ -332,8 +333,8 @@ static const char *panel(Module &mod,SX1262 &radio,int khz,bool &usb){
             {
                 GuitionCanvasGuard frame;
                 tft.fillScreen(0);
-                draw.text(1,"Messung 2 s ...",mint);
-                draw.text(2,"Bitte nicht bedienen",muted);
+                draw.text(1,"Messung 2 s ...",radioAccent());
+                draw.text(2,"Bitte nicht bedienen",SparkUI::menu().secondary);
             }
             ultraToolStatus("Impulse");
             capture(mod,st,run);
@@ -346,16 +347,16 @@ static const char *panel(Module &mod,SX1262 &radio,int khz,bool &usb){
             ultraToolStatus(MHz(khz).text);
             forgetTaps();
         }else if(action==3){
-            // liri18-trig: wait for a pulse (max. 10 min), keep 0.3 s before and 2 s after it.
+            // liri18-trig: wait for a pulse (max. 60 min), keep 0.3 s before and 2 s after it.
             if(!st.block && !st.alloc()){note="Kein RAM frei";noteOk=false;dirty=true;continue;}
             run=Run{};run.number=++runs;run.slow=ultraOokSlow;note=nullptr;
             {
                 GuitionCanvasGuard frame;
                 tft.fillScreen(0);
-                draw.text(0,"Warte auf Impuls ...",mint);
-                draw.text(1,"max. 10 min, nur Empfang",muted);
-                draw.text(2,"Eigenen Sender jetzt auslösen",white);
-                draw.text(3,"Zurück = Abbruch",muted);
+                draw.text(0,"Warte auf Impuls ...",radioAccent());
+                draw.text(1,"max. 60 min, nur Empfang",SparkUI::menu().secondary);
+                draw.text(2,"Eigenen Sender jetzt auslösen",SparkUI::menu().text);
+                draw.text(3,"Zurück = Abbruch",SparkUI::menu().secondary);
             }
             ultraToolStatus("Warten");
             captureWait(mod,st,run,UltraOokTrig::maxWaitUs);
@@ -365,7 +366,7 @@ static const char *panel(Module &mod,SX1262 &radio,int khz,bool &usb){
             forgetTaps();
             if(!run.triggered){
                 run.have=false;
-                note=run.timeout?"Kein Impuls in 10 min":"Warten abgebrochen";noteOk=false;
+                note=run.timeout?"Kein Impuls in 60 min":"Warten abgebrochen";noteOk=false;
             }else{
                 UltraOok::detect(st.t,st.raw,run.n,run.windowUs,*st.res);
                 run.dec=UltraOok::decode(*st.res);
@@ -384,11 +385,11 @@ static const char *panel(Module &mod,SX1262 &radio,int khz,bool &usb){
                     GuitionCanvasGuard frame;
                     tft.fillScreen(0);
                     char line[48];snprintf(line,sizeof(line),"Dauer: %lu gespeichert",(unsigned long)count);
-                    draw.text(-1,line,mint);
-                    draw.text(0,"Warte auf Signal ...",white);
-                    draw.text(1,last[0]?last:"jedes Signal = .sub",last[0]?mint:muted);
-                    draw.text(2,"max. 10 min Ruhe, nur Empfang",muted);
-                    draw.text(3,"Zurück = Ende",muted);
+                    draw.text(-1,line,radioAccent());
+                    draw.text(0,"Warte auf Signal ...",SparkUI::menu().text);
+                    draw.text(1,last[0]?last:"jedes Signal = .sub",last[0]?radioAccent():SparkUI::menu().secondary);
+                    draw.text(2,"max. 60 min Ruhe, nur Empfang",SparkUI::menu().secondary);
+                    draw.text(3,"Zurück = Ende",SparkUI::menu().secondary);
                 }
                 ultraToolStatus("Dauer");
                 captureWait(mod,st,run,UltraOokTrig::maxWaitUs);
@@ -423,7 +424,8 @@ static const char *panel(Module &mod,SX1262 &radio,int khz,bool &usb){
         dirty=true;
     }
     if(radio.standby()!=RADIOLIB_ERR_NONE)return "Funkfehler";
+    if(wasUsb)usb=ultraSelectAntenna(true);
     return nullptr;
 }
 } // namespace Pulse
-#include "ultra_live_ook.inc"   // liri23
+#include "ultra_live_rec.inc"   // E1: gapless OOK recording (replaces liri23 LiveOok)

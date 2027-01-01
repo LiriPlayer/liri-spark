@@ -19,7 +19,11 @@ void WireToolsMenu::optionsMenu() {
     };
     addOptionToMainMenu();
 
+#if __has_include(<ultra_ui.h>)
+    loopOptions(options, MENU_TYPE_SUBMENU, "Kabel");
+#else
     loopOptions(options, MENU_TYPE_SUBMENU, "Wire Tools");
+#endif
 }
 
 void WireToolsMenu::drawIcon(float scale) {

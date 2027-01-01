@@ -11,22 +11,28 @@
 #include "modules/ble/ble_sniffer.h"
 #endif
 #include <globals.h>
+#if __has_include(<ultra_ui.h>)
+#include "modules/lora/ultra_mc_phone.h"
+#endif
 
 void BleMenu::optionsMenu() {
+#if __has_include(<ultra_ui.h>)
+    UltraPhone::Hold bluetooth; // as long as this menu is open; the phone link comes back afterwards
+#endif
     options.clear();
 #if !defined(LITE_VERSION)
     if (BLEConnected) {
         options.push_back({"Disconnect", [=]() {
-                               BLEDevice::deinit();
-                               BLEConnected = false;
-                               delete hid_ble;
-                               hid_ble = nullptr;
+                               stopBLEStack(); // FB7: also lowers the instance counter
                            }});
     }
 #endif
 #if !defined(LITE_VERSION)
     options.push_back({"Media Cmds", [=]() { MediaCommands(hid_ble, true); }});
     options.push_back({"BLE Scan", ble_scan});
+#if __has_include(<ultra_ui.h>)
+    { extern void ultraModuleExtras(const char *, std::vector<Option> &); ultraModuleExtras("BLE", options); }
+#endif
     options.push_back({"iBeacon", [=]() {
                            ibeacon("Bruce", "e4c159a0-8c82-11e6-bdf4-0800200c9a66", 0x004C);
                        }});

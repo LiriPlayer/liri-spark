@@ -8,6 +8,8 @@
 #include <USBMSC.h>
 #include <LittleFS.h>
 #include <SD.h>
+#include <ff.h>
+#include <diskio.h>
 #include "soc/rtc_cntl_reg.h"
 #include "soc/usb_serial_jtag_reg.h"
 namespace UsbDrive {
@@ -17,11 +19,63 @@ static volatile int32_t usbEvent=-1;
 static volatile bool ioError=false;
 static uint32_t secSize=512;
 
+// Grosse Dateien (26.12.2026): einzelne Sektoren sind auf SD-Karten sehr langsam. Aufeinanderfolgende
+// Sektoren werden zu 32-kB-Bloecken gesammelt und von einer eigenen Task geschrieben, waehrend USB schon
+// die naechsten Daten holt. Vor jedem Lesen, beim Auswerfen und nach 150 ms Ruhe wird alles geschrieben.
+// Ausfall: kein Speicher -> einzeln wie frueher; Schreibfehler -> 3 Versuche, dann meldet der naechste
+// Schreibbefehl dem PC den Fehler; Kabel ab -> die Uhr (Akku) schreibt den Rest noch fertig.
+constexpr uint32_t kBlkSec=64;
+constexpr int kBlks=4;
+struct Blk { uint8_t *p=nullptr; uint32_t lba=0,n=0; };
+static Blk blk[kBlks];
+static int cur=-1;                      // Block, der gerade gefuellt wird
+static QueueHandle_t freeQ=nullptr,workQ=nullptr;
+static SemaphoreHandle_t wLock=nullptr;
+static volatile uint32_t lastWrite=0;
+static volatile bool writeFailed=false;
+static uint8_t drv=0;
+template<typename Tag,typename Tag::type M> struct Peek { friend typename Tag::type peek(Tag){return M;} };
+struct DrvTag { typedef uint8_t fs::SDFS::*type; friend type peek(DrvTag); };
+template struct Peek<DrvTag,&fs::SDFS::_pdrv>;
+
+static void writeTask(void*){
+    for(int k;;){
+        if(xQueueReceive(workQ,&k,portMAX_DELAY)!=pdTRUE) continue;
+        bool ok=false;
+        for(int i=0;i<3 && !ok;++i) ok=disk_write(drv,blk[k].p,blk[k].lba,blk[k].n)==RES_OK;
+        if(!ok){ioError=true;writeFailed=true;}
+        xQueueSend(freeQ,&k,portMAX_DELAY);
+    }
+}
+static void submit(){ if(cur>=0){xQueueSend(workQ,&cur,portMAX_DELAY);cur=-1;} }
+static void drain(){                    // danach steht alles auf der Karte
+    submit();
+    int k;
+    for(int i=0;i<kBlks;++i) xQueueReceive(freeQ,&k,portMAX_DELAY);
+    for(int i=0;i<kBlks;++i) xQueueSend(freeQ,&i,0);
+}
+static void flushAll(){ if(!wLock) return; xSemaphoreTake(wLock,portMAX_DELAY); drain(); xSemaphoreGive(wLock); }
+static void flushIdle(){
+    if(!wLock || millis()-lastWrite<150) return;
+    xSemaphoreTake(wLock,portMAX_DELAY); submit(); xSemaphoreGive(wLock);
+}
+static bool cacheStart(){
+    drv=SD.*peek(DrvTag{});
+    cur=-1; writeFailed=false;
+    for(auto &b:blk) if(!(b.p=(uint8_t*)heap_caps_malloc(kBlkSec*512,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT))) return false;
+    freeQ=xQueueCreate(kBlks,sizeof(int)); workQ=xQueueCreate(kBlks,sizeof(int));
+    if(!freeQ || !workQ) return false;
+    for(int i=0;i<kBlks;++i) xQueueSend(freeQ,&i,0);
+    if(xTaskCreatePinnedToCore(writeTask,"usbwrite",4096,nullptr,4,nullptr,1)!=pdPASS) return false;
+    wLock=xSemaphoreCreateMutex();      // erst jetzt gilt der Zwischenspeicher
+    return wLock!=nullptr;
+}
+
 static int32_t onRead(uint32_t lba,uint32_t offset,void *buffer,uint32_t size){
     uint8_t *out=static_cast<uint8_t*>(buffer);
+    flushAll();
     if(offset==0 && size%secSize==0){
-        for(uint32_t i=0;i<size/secSize;++i)
-            if(!SD.readRAW(out+i*secSize,lba+i)){ioError=true;return -1;}
+        if(disk_read(drv,out,lba,size/secSize)!=RES_OK){ioError=true;return -1;}
         return size;
     }
     uint8_t tmp[512];                       // seltener Fall: Teilsektor
@@ -35,6 +89,22 @@ static int32_t onRead(uint32_t lba,uint32_t offset,void *buffer,uint32_t size){
     return size;
 }
 static int32_t onWrite(uint32_t lba,uint32_t offset,uint8_t *buffer,uint32_t size){
+    if(wLock && offset==0 && size%secSize==0){
+        if(writeFailed){writeFailed=false;return -1;}
+        xSemaphoreTake(wLock,portMAX_DELAY);
+        const uint8_t *from=buffer;
+        for(uint32_t left=size/secSize;left;){
+            if(cur>=0 && (lba!=blk[cur].lba+blk[cur].n || blk[cur].n>=kBlkSec)) submit();
+            if(cur<0){ int k; xQueueReceive(freeQ,&k,portMAX_DELAY); blk[k].lba=lba; blk[k].n=0; cur=k; }
+            const uint32_t n=min(left,kBlkSec-blk[cur].n);
+            memcpy(blk[cur].p+blk[cur].n*512,from,n*512);
+            blk[cur].n+=n; from+=n*512; lba+=n; left-=n;
+        }
+        lastWrite=millis();
+        xSemaphoreGive(wLock);
+        return size;
+    }
+    flushAll();
     if(offset==0 && size%secSize==0){
         for(uint32_t i=0;i<size/secSize;++i)
             if(!SD.writeRAW(buffer+i*secSize,lba+i)){ioError=true;return -1;}
@@ -53,6 +123,7 @@ static int32_t onWrite(uint32_t lba,uint32_t offset,uint8_t *buffer,uint32_t siz
     return size;
 }
 static bool onStartStop(uint8_t,bool start,bool loadEject){
+    if(!start) flushAll();
     if(!start && loadEject) ejected=true;
     return true;
 }
@@ -231,6 +302,7 @@ static void run(){
     Serial.flush();
     delay(100);
     ejected=false; ioError=false; usbEvent=-1;
+    if(!cacheStart()) Serial.println("[USB-Laufwerk] kein Zwischenspeicher");
     auto *msc=new USBMSC();
     msc->vendorID("Liri");
     msc->productID("Spark Watch");
@@ -251,6 +323,7 @@ static void run(){
                    usbEvent==ARDUINO_USB_SUSPEND_EVENT||usbEvent==ARDUINO_USB_STOPPED_EVENT||ioError?TFT_ORANGE:SparkUI::menu().accent);
             shown=now;
         }
+        flushIdle();
         previousMillis=millis();          // Display bleibt an, solange das Laufwerk aktiv ist
         if(anyInput()){
             std::vector<Option> ask={{"Weiter warten",[](){}},{"Beenden ohne Übernahme",[](){}}};
@@ -262,6 +335,7 @@ static void run(){
     }
     msc->mediaPresent(false);
     delay(300);
+    flushAll();
     log+=" SD "+String(sectors)+(ioError?" IO-Fehler":"");
     if(cancelled){ free(buf); note(log+" abgebrochen"); finish("Nicht ausgeworfen:","Intern nicht übernommen",TFT_ORANGE); }
     screen("USB-Laufwerk","Ausgeworfen","Intern zurück zur Uhr ...","",TFT_WHITE);

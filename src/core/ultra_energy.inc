@@ -42,7 +42,7 @@ static void screen(){
         if(ultraDischargePercent()<40){displayError("Ohne USB, ab 40 %",true);return;}
         std::vector<Option> confirm={
             {"Abbrechen",[](){}},
-            {"Start 2 Stunden",[](){armed=true;returnToMenu=true;}}
+            {"Start 2 Stunden",[](){armed=true;ultraLeaveModule=returnToMenu=true;}}
         };
         loopOptions(confirm,MENU_TYPE_SUBMENU,"Touch stoppt");
     });
@@ -57,3 +57,4 @@ static void screen(){
     loopOptions(rows,MENU_TYPE_SUBMENU,"Akku");
 }
 } // namespace Energy
+void ultraEnergyScreen(){Energy::screen();}

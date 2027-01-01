@@ -1,5 +1,8 @@
 #ifndef LITE_VERSION
 #include "pn532ble.h"
+#if __has_include(<ultra_ui.h>)
+#include "modules/lora/ultra_mc_phone.h"
+#endif
 #include "apdu.h"
 #include "core/display.h"
 #include "core/mykeyboard.h"
@@ -24,6 +27,9 @@ bool Pn532ble::connect() {
     displayBanner();
     padprintln("");
     displayInfo("Searching...");
+#if __has_include(<ultra_ui.h>)
+    UltraPhone::yield(); // the MeshCore phone link uses the same Bluetooth stack
+#endif
 
     if (!pn532_ble.searchForDevice()) {
         displayError("Not found");
@@ -207,7 +213,8 @@ void Pn532ble::loadNdefEmulateMenu() {
         {"Back",        [&]() { selectMode(); }                     },
     };
     delay(200);
-    loopOptions(options);
+    const int kind = loopOptions(options);
+    if (kind < 0 || kind == 5) return; // M5: Back does not open the keyboard
 
     String ndef_data = keyboard(prefix, 255, "NDEF data:");
     if (ndef_data == "\x1B") return;

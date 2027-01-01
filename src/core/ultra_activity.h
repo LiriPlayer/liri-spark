@@ -54,6 +54,15 @@ struct ActivityTimer {
         return true;
     }
 };
+// 27.12.2026 N2: an open signal (recording, level curve, meter) counts as use: the screen dims after 5 min
+// without a touch instead of 1 min. Dimmer "off" stays off.
+extern volatile int ultraViewing;
+struct UltraViewing {
+    UltraViewing(){ultraViewing=ultraViewing+1;}
+    ~UltraViewing(){ultraViewing=ultraViewing-1;}
+    UltraViewing(const UltraViewing&)=delete;
+    UltraViewing& operator=(const UltraViewing&)=delete;
+};
 void ultraActivityStart(Activity kind,uint32_t ms=0);
 void ultraActivityEnd();
 struct RunningActivity {

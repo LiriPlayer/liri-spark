@@ -122,38 +122,7 @@ static void batteryLog(){
     for(int i=0;i<count;i++)rows.emplace_back(String((millis()-copy[i].when)/60000)+" min: "+String(copy[i].percent)+" %",[](){});
     loopOptions(rows,MENU_TYPE_SUBMENU,"Akku vor");
 }
-static void liriRemote(){
-    HIDInterface *remote=hid_ble;
-    safeCleanupDuckyBLE(remote);
-    ducky_startKb(remote,true,1);
-    if(!remote)return;
-    RunningActivity live(Activity::Liri);
-    ultraFrameKeep(); // the remote menu is a running session, not a submenu
-    ultraToolStatus("koppeln");
-    displayInfo("Liri: Bluetooth koppeln",false);
-    uint32_t start=millis();
-    while(!remote->isConnected() && !ultraStopping() && !check(EscPress) && millis()-start<45000) delay(25);
-    int index=0;
-    while(remote->isConnected() && index>=0 && !ultraStopping()){
-        BLEConnected=true;
-        ultraToolStatus("verbunden");
-        std::vector<Option> rows;
-        for(const char *label:{"Start / Pause","Stopp","Zurück","Weiter","Leiser","Lauter"})
-            rows.emplace_back(label,[](){});
-        index=loopOptions(rows,MENU_TYPE_SUBMENU,"Liri Bluetooth",index);
-        if(!remote->isConnected() || ultraStopping())break;
-        switch(index){
-            case 0: remote->press(KEY_MEDIA_PLAY_PAUSE);break;
-            case 1: remote->press(KEY_MEDIA_STOP);break;
-            case 2: remote->press(KEY_MEDIA_PREVIOUS_TRACK);break;
-            case 3: remote->press(KEY_MEDIA_NEXT_TRACK);break;
-            case 4: remote->press(KEY_MEDIA_VOLUME_DOWN);break;
-            case 5: remote->press(KEY_MEDIA_VOLUME_UP);break;
-        }
-        remote->releaseAll();
-    }
-    safeCleanupDuckyBLE(remote);
-}
+void ultraLiriRemote(); // ultra_remote.inc
 static String piStatus(){
     if(!WiFi.isConnected())return "WLAN nicht verbunden";
     IPAddress ip;
@@ -183,27 +152,118 @@ static String piStatus(){
     }
     return "DNS erreichbar, Status unbekannt";
 }
-extern String ultraPicFaceLabel();
-extern String ultraPicStartLabel();
-extern void ultraPicMenuFace();
-extern void ultraPicMenuStart();
+extern void ultraPictures();
+extern void ultraColours();
+// E5/E6: Zifferblatt-Stil und Ruheuhr-Motiv (sparkUI2 face/dim). Speichert nur dieses Feld,
+// Farben/Bilder bleiben. Fehlt die Szene auf der SD -> Zeit auf Schwarz, Wahl bleibt.
+static const char *const kFaceNames[]={"Lirifee","Horizont","Orbit","Flux","Nova"};
+static const char *const kDimNames[]={"Automatisch","Lirifee","Mondfee","Sternflug","Horizont","Orbit","Flux","Nova","Schwarz"};
+static void ultraFacePick(){
+    const auto cur=SparkUI::current();
+    std::vector<Option> v;
+    for(int i=0;i<SparkUI::Faces;i++) v.emplace_back(kFaceNames[i],[](){},cur.face==i);
+    const int pick=loopOptions(v,MENU_TYPE_SUBMENU,"Zifferblatt",cur.face);
+    if(pick<0 || pick>=SparkUI::Faces || pick==cur.face) return;
+    auto s=SparkUI::current(); s.face=pick; SparkUI::save(s);
+}
+static void ultraDimPick(){
+    const auto cur=SparkUI::current();
+    // Anzeige wie Vorlage (Automatisch, Lirifee, Schwarz, Mondfee, Sternflug, Horizont…Nova), gespeichert wird die dim-Nummer.
+    static const uint8_t order[SparkUI::Dims]={0,1,8,2,3,4,5,6,7};
+    std::vector<Option> v; int at=0;
+    for(int i=0;i<SparkUI::Dims;i++){ v.emplace_back(kDimNames[order[i]],[](){},cur.dim==order[i]); if(cur.dim==order[i])at=i; }
+    const int pick=loopOptions(v,MENU_TYPE_SUBMENU,"Ruheuhr",at);
+    if(pick<0 || pick>=SparkUI::Dims || order[pick]==cur.dim) return;
+    auto s=SparkUI::current(); s.dim=order[pick]; SparkUI::save(s);
+}
+void ultraEnergyScreen();   // ultra_energy.inc (E3: Akkutest moved from Schnellzugriff to System)
+static void ultraPickType(bool digits){
+    const char *key=digits?"dialFont":"menuFont";
+    const uint8_t active=digits?UltraType::digitId:UltraType::menuId;
+    std::vector<Option> rows;
+    if(digits)rows.emplace_back("Automatisch",[](){},active==0);
+    for(const auto *name:UltraType::names)rows.emplace_back(name,[](){},rows.size()==active);
+    const int pick=loopOptions(rows,MENU_TYPE_SUBMENU,digits?"Ziffernschrift":"Menüschrift",active);
+    if(pick<0 || pick>=int(rows.size()) || pick==active || returnToMenu || ultraStopping())return;
+    Preferences prefs;
+    const bool ok=prefs.begin("ultra-ui",false) && prefs.putUChar(key,uint8_t(pick))==1;
+    prefs.end();
+    if(!ok){displayError("Speichern fehlgeschlagen",true);return;}
+    if(digits)UltraType::digitId=pick;else UltraType::menuId=pick;
+}
+static void ultraTypeMenu(){
+    int at=0;
+    while(!returnToMenu && !ultraStopping()){
+        const int d=UltraType::digitId;
+        std::vector<Option> rows={
+            {String("Menü: ")+UltraType::names[UltraType::menuId],[](){}},
+            {String("Ziffern: ")+(d?UltraType::names[d-1]:"Automatisch"),[](){}}};
+        at=loopOptions(rows,MENU_TYPE_SUBMENU,"Schrift",at);
+        if(at<0 || at>1 || returnToMenu || ultraStopping())break;
+        ultraPickType(at==1);
+    }
+}
 void ultraExtras(std::vector<Option> &v){
-    v.emplace_back("Zifferblatt",[](){
-        const int faceStyle=SparkUI::current().minutes;
-        std::vector<Option> styles={{"Klassisch",[](){},faceStyle==0},{"Minutenleiste",[](){},faceStyle==1},
-                                    {ultraPicFaceLabel(),[](){}}};
-        int pick=loopOptions(styles,MENU_TYPE_SUBMENU,"Zifferblatt",faceStyle);
-        if(pick>=0 && pick<=1 && pick!=faceStyle && !ultraStopping()){
-            auto s=SparkUI::current();
-            s.minutes=pick;
-            SparkUI::save(s);
-        }
-        if(pick==2)ultraPicMenuFace();
-    });
-    v.emplace_back(ultraPicStartLabel(),ultraPicMenuStart);
+    // E4: Design › Bilder / Farben · E5/E6: Zifferblatt und Ruheuhr-Motiv.
+    {
+        const auto &d=SparkUI::current();
+        v.emplace_back(String("Zifferblatt: ")+kFaceNames[d.face<SparkUI::Faces?d.face:0],ultraFacePick);
+        v.emplace_back(String("Ruheuhr-Motiv: ")+kDimNames[d.dim<SparkUI::Dims?d.dim:0],ultraDimPick);
+    }
+    v.emplace_back("Bilder",ultraPictures);
+    v.emplace_back("Farben",ultraColours);
+    v.emplace_back("Schrift",ultraTypeMenu);
     int alarm=alarmMinute.load();
     v.emplace_back(alarm<0?String("Wecker: Aus"):"Wecker "+hhmm(alarm),setAlarm);
     v.emplace_back("Akkuverlauf",batteryLog);
-    v.emplace_back("Liri",liriRemote);
-    v.emplace_back("Pi-hole",[](){String result=piStatus();if(!ultraStopping())displayInfo(result,true);});
+    v.emplace_back("Akkutest",ultraEnergyScreen);
+    // E3c: Liri → Werkzeuge + Bluetooth, Pi-hole → WLAN › Netzwerkstatus (ultraModuleExtras).
+}
+// E3c · entries other Bruce menus add on the watch (one implementation, several ways in).
+// S21 (DIENSTPFADE «Zwei bestehende Probleme»): recordings can lie on the card or in the watch memory; a
+// missing folder or card is said plainly instead of silently showing the root.
+static void ultraBrowseFolder(const char *folder,const char *ext){
+    auto browse=[&](FS &fs,const char *start){
+        LoopSdCtx ctx;
+        ctx.floor=start;
+        ctx.missingHint=String(start)+" fehlt - SD-Wurzel";
+        ctx.othersRow=true;
+        loopSD(fs,false,ext,start,false,&ctx);
+    };
+    int index=0;
+    while(!returnToMenu && !ultraStopping()){
+        const bool card=setupSdCard(),onCard=card && SD.exists(folder),inside=LittleFS.exists(folder);
+        if(onCard && !inside){browse(SD,folder);return;}
+        std::vector<Option> o;std::vector<int> id;
+        auto row=[&](int k,const char *t){o.push_back({t,[](){}});id.push_back(k);};
+        if(onCard)row(0,"SD-Karte");
+        if(inside)row(1,"Uhr-Speicher");
+        if(!card)row(2,"Erneut pr\xC3\xBC" "fen");
+        else if(!onCard)row(3,"Andere Ordner");
+        row(4,"Zur\xC3\xBC" "ck");
+        index=loopOptions(o,MENU_TYPE_SUBMENU,!card?"Keine SD-Karte":inside?"Aufnahmen":"Noch keine Dateien",min<int>(index,int(o.size())-1));
+        if(index<0 || returnToMenu)return;
+        const int k=id[index];
+        if(k==0)browse(SD,folder);
+        else if(k==1)browse(LittleFS,folder);
+        else if(k==3)browse(SD,"/");
+        else if(k==4)return;
+    }
+}
+void ultraModuleExtras(const char *menu,std::vector<Option> &v){
+    const String m=menu;
+    if(m=="Others"){
+        int alarm=alarmMinute.load();
+        v.emplace_back(alarm<0?String("Wecker: Aus"):"Wecker "+hhmm(alarm),setAlarm);
+        v.emplace_back("Liri-Fernbedienung",ultraLiriRemote);
+    }else if(m=="BLE"){
+        v.emplace_back("Liri-Fernbedienung",ultraLiriRemote);
+    }else if(m=="WiFi"){
+        v.emplace_back("Netzwerkstatus",[](){String result=piStatus();if(!ultraStopping())displayInfo(result,true);});
+    }else if(m=="GPS"){
+        v.emplace_back("Tracks",[](){ultraBrowseFolder("/BruceGPS","GPX");});
+        v.emplace_back("CSV-Dateien",[](){ultraBrowseFolder("/BruceWardriving","CSV");});
+    }else if(m=="Mic"){
+        v.emplace_back("Aufnahmen",[](){ultraBrowseFolder("/BruceMIC","WAV");});
+    }
 }

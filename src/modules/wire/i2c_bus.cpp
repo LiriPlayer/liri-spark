@@ -184,7 +184,7 @@ static void i2c_device_menu(WireI2cDevice dev) {
         };
         addOptionToMainMenu();
         String title = "I2C 0x" + String(dev.addr, HEX) + " " + i2c_bus_tag(dev.bus);
-        loopOptions(options, MENU_TYPE_SUBMENU, title.c_str());
+        if (loopOptions(options, MENU_TYPE_SUBMENU, title.c_str()) < 0) break; // Back leaves
     }
 }
 
@@ -231,7 +231,7 @@ void i2c_bus_setup() {
             {String("Scan Devices"), i2c_scan_menu},
         };
         addOptionToMainMenu();
-        loopOptions(options, MENU_TYPE_SUBMENU, "I2C Bus");
+        if (loopOptions(options, MENU_TYPE_SUBMENU, "I2C Bus") < 0) break; // Back leaves
     }
 }
 #endif

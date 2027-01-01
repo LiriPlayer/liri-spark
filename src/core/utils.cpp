@@ -15,6 +15,7 @@
 #include <ArduinoJson.h>
 static UltraSnapshot visible;
 void ultraPublish(const std::vector<Option>& rows,const String &title,int index){
+    canvasHoldFlush(0); // the new screen is complete: show it (hold set at the screen change)
     UltraSnapshot next;
     next.title=title;next.active=index;next.type=menuOptionType;
     if(rows.size()<=128){
@@ -69,7 +70,14 @@ void backToMenu() { returnToMenu = true; }
 
 void addOptionToMainMenu() {
     returnToMenu = false;
+#if __has_include(<ultra_ui.h>)
+    // The module root already has the same exit in its footer. Keep the explicit
+    // shortcut in nested tools, where Back only returns one level.
+    if(ultraDepth>=ultraBaseDepth || ultraModuleName.isEmpty() || !ultraMenuOwner().isEmpty() || options.empty())
+        options.push_back({"Main Menu", []() { ultraLeaveModule = true; backToMenu(); }});
+#else
     options.push_back({"Main Menu", backToMenu});
+#endif
 }
 
 /***************************************************************************************
@@ -208,7 +216,7 @@ void showDeviceInfo() {
     ScrollableTextArea area = ScrollableTextArea("DEVICE INFO");
 
 #ifdef ULTRA_ROUNDED_UI
-    area.addLine("Liri Spark Watch");
+    area.addLine("Liri Spark Watch " LIRI_VERSION);
     area.addLine("github.com/LiriPlayer/liri-spark");
     area.addLine("Based on Bruce " + String(BRUCE_VERSION));
     area.addLine("Thanks to the Bruce team!");
@@ -330,7 +338,7 @@ void touchHeatMap(struct BruceTouchPoint t) {
     // Everything above it is opt-out via touchZoneOutsideFooterEnabled, so a screen that wants to
     // hit-test raw taps itself (see loopOptions()) can turn zone-reading off without losing the footer.
 #ifdef ULTRA_ROUNDED_UI
-    if (t.y >= tftHeight) {
+    if (t.y >= tftHeight-(ultraStepKeys?40:0)) {
         if (t.x < UltraUI::footerEdge(tftWidth, 1)) PrevPress = true;
         else if (t.x < UltraUI::footerEdge(tftWidth, 2)) SelPress = true;
         else NextPress = true;

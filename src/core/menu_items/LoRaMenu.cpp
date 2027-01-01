@@ -3,18 +3,32 @@
 #include "core/display.h"
 #include "core/utils.h"
 #include "modules/lora/LoRaRF.h"
+#if __has_include(<ultra_ui.h>)
+void ultraMeshCore();    // core/ultra_mesh_ui.inc
+#endif
 
 void LoRaMenu::optionsMenu() {
     options = {
+#if __has_include(<ultra_ui.h>)
+        {"MeshCore",         []() { ultraMeshCore(); }   },
+        {"Name ändern",      []() { changeusername(); }},
+#else
         {"Chat",             []() { lorachat(); }      },
         {"Change username",  []() { changeusername(); }},
-#if !__has_include(<ultra_ui.h>)
         {"Change Frequency", []() { chfreq(); }        },
 #endif
     };
     addOptionToMainMenu();
+#if __has_include(<ultra_ui.h>)
+    {
+        extern void ultraStayInMenu(const char *, void (*)(std::vector<Option> &));
+        extern void ultraMeshLabel(std::vector<Option> &);
+        ultraStayInMenu("LoRa", ultraMeshLabel);
+    }
+#else
     String txt = "LoRa";
     loopOptions(options, MENU_TYPE_SUBMENU, txt.c_str());
+#endif
 }
 
 void LoRaMenu::drawIcon(float scale) {

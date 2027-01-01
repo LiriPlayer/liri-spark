@@ -7,6 +7,9 @@
  */
 
 #include "chameleon.h"
+#if __has_include(<ultra_ui.h>)
+#include "modules/lora/ultra_mc_phone.h"
+#endif
 #include "core/display.h"
 #include "core/mykeyboard.h"
 
@@ -38,6 +41,9 @@ bool Chameleon::connect() {
     displayBanner();
     padprintln("");
     padprintln("Searching Chameleon Device...");
+#if __has_include(<ultra_ui.h>)
+    UltraPhone::yield(); // the MeshCore phone link uses the same Bluetooth stack
+#endif
 
     if (!chmUltra.searchChameleonDevice()) {
         displayError("Chameleon not found", true);
@@ -345,6 +351,7 @@ void Chameleon::cloneLFTag() {
 
 void Chameleon::customLFUid() {
     String custom_uid = keyboard("", 10, "UID (hex):");
+    if (custom_uid == "\x1B") return setMode(BATTERY_INFO_MODE);
 
     custom_uid.trim();
     custom_uid.replace(" ", "");
@@ -576,6 +583,7 @@ void Chameleon::writeHFData() {
 
 void Chameleon::customHFUid() {
     String custom_uid = keyboard("", 14, "UID (hex):");
+    if (custom_uid == "\x1B") return setMode(BATTERY_INFO_MODE);
 
     custom_uid.trim();
     custom_uid.replace(" ", "");

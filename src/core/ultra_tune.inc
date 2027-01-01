@@ -106,14 +106,14 @@ struct TuneGrid {
     bool button(int row,int col,int cols,const char *label,bool active=false,int rows=1)const{
         int x=34+col*w/cols,y=62+row*h,bw=w/cols-6,bh=rows*h-6;
         if(draw){
-            uint16_t bg=active?sea:slate;
+            uint16_t bg=active?SparkUI::menu().active:SparkUI::menu().surface;
             tft.fillRoundRect(x+3,y,bw,bh,15,bg);
-            if(active)tft.drawRoundRect(x+3,y,bw,bh,15,mint);
-            ultraText(label,x+3+bw/2,y+bh/2,bw-6,active?mint:white,bg);
+            if(active)tft.drawRoundRect(x+3,y,bw,bh,15,radioAccent());
+            ultraText(label,x+3+bw/2,y+bh/2,bw-6,active?radioAccent():SparkUI::menu().text,bg);
         }
         return key.tap && key.x>=x+3 && key.x<x+3+bw && key.y>=y && key.y<y+bh;
     }
-    void text(int row,const char *msg,uint16_t colour=white)const{
+    void text(int row,const char *msg,uint16_t colour=SparkUI::menu().text)const{
         if(draw)ultraText(msg,34+w/2,row<0?34:62+row*h+h/2-3,w-12,colour,0);
     }
 };
@@ -163,53 +163,50 @@ struct Sweep {
 static int tuneScreen(const TuneGrid &g,int panel,const Keypad &edit,const Favourites &fav,
                       int page,const Sweep &sw,const char *note){
     char buf[48];
-    if(g.draw)tft.fillScreen(0);
+    if(g.draw){tft.fillScreen(0);ultraNavPages=1;ultraPaintNav(false,0,false);}
+    else if(g.key.tap && ultraNavHit(g.key.x,g.key.y)==1)return 99;
     if(panel==editFreq){
         edit.label(buf,sizeof(buf));
-        g.text(-1,note?note:buf,note?orange:mint);
+        g.text(-1,note?note:buf,note?orange:radioAccent());
         const char *keys[]={"1","2","3","4","5","6","7","8","9","<","0","OK"};
         for(int i=0;i<12;i++)if(g.button(i/3,i%3,3,keys[i],i==11))return i;
         if(g.button(4,0,3,"-"))return 12;
         snprintf(buf,sizeof(buf),"%d kHz",edit.increment());
         if(g.button(4,1,3,edit.step?buf:"1 MHz",true))return 13;
         if(g.button(4,2,3,"+"))return 14;
-        if(g.button(5,0,2,"Zurück"))return 99;
-        if(g.button(5,1,2,fav.find(edit.current())<0?"+ Favorit":"- Favorit",true))return 15;
+        if(g.button(5,0,1,fav.find(edit.current())<0?"+ Favorit":"- Favorit",true))return 15;
     }else if(panel==editFav){
         snprintf(buf,sizeof(buf),"Favoriten   %d/%d",page+1,(fav.data.count+5)/6);
-        g.text(-1,fav.damaged?"SD prüfen":buf,fav.damaged?orange:mint);
+        g.text(-1,fav.damaged?"SD prüfen":buf,fav.damaged?orange:radioAccent());
         for(int i=0;i<6 && page*6+i<fav.data.count;++i){
             int freq=fav.data.freq[page*6+i];
             snprintf(buf,sizeof(buf),"%s MHz",MHz(freq).text);
             if(g.button(i/2,i%2,2,buf,freq==edit.value))return i;
         }
-        g.text(3,"Bearbeiten via MHz",muted);
+        g.text(3,"Bearbeiten via MHz",SparkUI::menu().secondary);
         if(g.button(4,0,2,"<"))return 12;
         if(g.button(4,1,2,">"))return 14;
-        if(g.button(5,0,1,"Zurück"))return 99;
     }else if(!sw.running && !sw.count){
-        g.text(-1,"Suchlauf",mint);
+        g.text(-1,"Suchlauf",radioAccent());
         if(g.button(0,0,1,"Favoriten",true))return 0;
-        g.text(1,"Bis 2 min, nur Signalstärke",muted);
+        g.text(1,"Bis 2 min, nur Signalstärke",SparkUI::menu().secondary);
         if(g.button(2,0,1,"150 - 960 MHz",true))return 1;
-        g.text(3,"Raster 100 kHz",muted);
+        g.text(3,"Raster 100 kHz",SparkUI::menu().secondary);
         // liri9: fast OOK level capture on the current frequency.
         snprintf(buf,sizeof(buf),"Impulse   %s MHz",MHz(edit.value).text);
         if(g.button(4,0,1,buf))return 4;
-        if(g.button(5,0,1,"Zurück"))return 99;
     }else{
-        g.text(-1,sw.all?"150 - 960 MHz":"Favoriten",mint);
+        g.text(-1,sw.all?"150 - 960 MHz":"Favoriten",radioAccent());
         if(sw.all)snprintf(buf,sizeof(buf),"%d / %d",sw.count,Sweep::total);
         else snprintf(buf,sizeof(buf),"Runde %d",1+max(0,sw.count-1)/fav.data.count);
-        g.text(0,buf,muted);
+        g.text(0,buf,SparkUI::menu().secondary);
         snprintf(buf,sizeof(buf),"%s MHz    -%d dBm",MHz(sw.last).text,(sw.raw+1)/2);
         g.text(1,sw.count?buf:"Suche ...");
         g.text(2,"Maximum",orange);
         snprintf(buf,sizeof(buf),"%s MHz    -%d dBm",MHz(sw.best).text,(sw.peak+1)/2);
-        g.text(3,sw.count?buf:"...",mint);
+        g.text(3,sw.count?buf:"...",radioAccent());
         if(g.button(4,0,1,sw.running?"Stopp":"Neu"))return 2;
-        if(g.button(5,0,2,"Zurück"))return 99;
-        if(g.button(5,1,2,"Wählen",true))return 3;
+        if(g.button(5,0,1,"Wählen",true))return 3;
     }
     return -1;
 }
@@ -224,18 +221,18 @@ static const char *tunePanel(Module &mod,SX1262 &radio,Favourites &fav,int panel
     Serial.printf("[Tune] panel=%d kHz=%d\n",panel,selected);
     while(!ultraStopping() && !returnToMenu && (sw.running || millis()-lastInput<duration)){
         TuneInput key=meterInput();
-        if(key.back)break;
+        if(key.back){if(sw.running || sw.count){sw=Sweep{};dirty=true;lastInput=millis();continue;}break;}
         if(note && millis()-lastInput>1400){note=nullptr;dirty=true;}
         if(!ultraOverlayBusy()){
             if(dirty || (sw.running && millis()-lastDraw>=240)){
                 GuitionCanvasGuard frame;
-                tuneScreen({int(tftWidth)-68,(int(tftHeight)-80)/6,{},true},panel,edit,fav,page,sw,note);
+                tuneScreen({int(tftWidth)-68,(tftWidth>tftHeight?46:60),{},true},panel,edit,fav,page,sw,note);
                 lastDraw=millis();dirty=false;
             }
             if(key.tap || key.dir){
-                int action=tuneScreen({int(tftWidth)-68,(int(tftHeight)-80)/6,key,false},panel,edit,fav,page,sw,note);
+                int action=tuneScreen({int(tftWidth)-68,(tftWidth>tftHeight?46:60),key,false},panel,edit,fav,page,sw,note);
                 lastInput=millis();dirty=true;note=nullptr;
-                if(action==99)break;
+                if(action==99){if(sw.running || sw.count){sw=Sweep{};continue;}break;}
                 if(panel==editFreq){
                     if(action>=0 && action<9)edit.digit(action+1);
                     if(action==9 && edit.n){--edit.n;edit.digits/=10;}
@@ -255,7 +252,7 @@ static const char *tunePanel(Module &mod,SX1262 &radio,Favourites &fav,int panel
                     // Impulse uses its own GFSK setup; the caller restores the meter profile.
                     modem=true;
                     if(const char *err=Pulse::panel(mod,radio,selected,usb))return err;
-                    break;
+                    lastInput=millis();continue;
                 }else if(action==0 || action==1){
                     sw.start(action==1);
                 }else if(action==2){

@@ -75,7 +75,8 @@ String readDecryptedFile(FS &fs, String filepath) {
 
     if (cachedPassword.length() == 0) {
         cachedPassword = keyboard("", 32, "Password:", true);
-        if (cachedPassword.length() == 0 || cachedPassword == "\x1B") return ""; // cancelled
+        if (cachedPassword == "\x1B") cachedPassword = ""; // cancelled: ask again next time
+        if (cachedPassword.length() == 0) return "";
     }
 
     File cyphertextFile = fs.open(filepath, FILE_READ);

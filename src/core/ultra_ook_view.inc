@@ -42,7 +42,7 @@ static void line(char *out,size_t n,const Seg &s,uint32_t index){
     // Durations in ms with µs resolution (the watch font has no µ).
     snprintf(out,n,"%lu  %s  %lu,%03lu ms%s",(unsigned long)index+1,st,(unsigned long)(s.dur/1000),(unsigned long)(s.dur%1000),mark);
 }
-static uint16_t colour(const Seg &s){return s.state==On?mint:s.state==Off?muted:orange;}
+static uint16_t colour(const Seg &s){return s.state==On?radioAccent():s.state==Off?SparkUI::menu().secondary:orange;}
 static int perPage(const TuneGrid &g){int k=4*g.h/30;return k<4?4:k>8?8:k;}
 
 // page 0 = overview, page >= 1 = segment list. Returns -1 none, 99 back, 1 list, 0 overview, 2..5 paging.
@@ -51,38 +51,38 @@ static int screen(const TuneGrid &g,const Loaded &v,uint32_t first){
     if(g.draw)tft.fillScreen(0);
     const Review &r=v.r;const Parsed &o=r.o;
     if(v.error){
-        g.text(-1,v.name,mint);
-        g.text(1,"Datei nicht anzeigbar",white);
+        g.text(-1,v.name,radioAccent());
+        g.text(1,"Datei nicht anzeigbar",SparkUI::menu().text);
         g.text(2,v.error,orange);
-        g.text(3,"Datei unverändert",muted);
+        g.text(3,"Datei unverändert",SparkUI::menu().secondary);
         if(g.button(5,0,1,"Zurück"))return 99;
         return -1;
     }
     const uint32_t n=o.count;
     if(first==UINT32_MAX){
-        g.text(-1,v.name,mint);
+        g.text(-1,v.name,radioAccent());
         const uint32_t ms=o.windowUs/1000;
         snprintf(buf,sizeof(buf),"%s MHz   %lu,%02lu s",MHz(int(o.meta.freqHz/1000)).text,(unsigned long)(ms/1000),(unsigned long)(ms%1000/10));
-        g.text(0,buf,white);
+        g.text(0,buf,SparkUI::menu().text);
         snprintf(buf,sizeof(buf),"%lu,%lu k/s   %u %s",(unsigned long)(o.rateHz/1000),(unsigned long)(o.rateHz%1000/100),unsigned(o.gaps),o.gaps==1?"Lücke":"Lücken");
         if(o.errors){snprintf(num,sizeof(num),"  %lu Fehler",(unsigned long)o.errors);strncat(buf,num,sizeof(buf)-strlen(buf)-1);}
-        g.text(1,buf,muted);
+        g.text(1,buf,SparkUI::menu().secondary);
         Pulse::msText(num,sizeof(num),"",o.minSegUs,"");
         snprintf(buf,sizeof(buf),"%lu Impulse   ab %s",(unsigned long)r.on,num);
-        g.text(2,buf,white);
+        g.text(2,buf,SparkUI::menu().text);
         const Decode &d=o.dec;
         if(d.status==DecOk)snprintf(buf,sizeof(buf),"LSO1 %02X %02X %02X  x%u",d.data[0],d.data[1],d.data[2],unsigned(d.frames));
         else if(!r.on)snprintf(buf,sizeof(buf),"Kein Impuls erkannt");
         else snprintf(buf,sizeof(buf),"Unklar: %s",whyLong(d.why));
-        g.text(3,buf,d.status==DecOk?mint:orange);
+        g.text(3,buf,d.status==DecOk?radioAccent():orange);
         // Status: deviation first, then incomplete recording, else verified.
         if(!r.same)snprintf(buf,sizeof(buf),"Abweichung: neu %s",r.fresh.status==DecOk?"LSO1 OK":whyLong(r.fresh.why));
         else if(o.meta.flags&2)snprintf(buf,sizeof(buf),"Unvollständig: Abbruch");
         else if(o.meta.flags&1)snprintf(buf,sizeof(buf),"Unvollständig: Puffer voll");
         else if(o.meta.flags&4)snprintf(buf,sizeof(buf),"Unvollständig: Liste voll");
         else snprintf(buf,sizeof(buf),"Datei geprüft");
-        if(v.note[0])g.text(4,v.note,v.noteOk?mint:orange);
-        else g.text(4,buf,(!r.same || r.incomplete())?orange:muted);
+        if(v.note[0])g.text(4,v.note,v.noteOk?radioAccent():orange);
+        else g.text(4,buf,(!r.same || r.incomplete())?orange:SparkUI::menu().secondary);
         if(g.button(5,0,3,"Liste",n>0))return n?1:-1;
         if(g.button(5,1,3,"Als .sub",!v.saved))return v.saved?-1:6;
         if(g.button(5,2,3,"Zurück"))return 99;
@@ -90,7 +90,7 @@ static int screen(const TuneGrid &g,const Loaded &v,uint32_t first){
     }
     const int k=perPage(g);
     snprintf(buf,sizeof(buf),"Segmente %lu-%lu / %lu",(unsigned long)first+1,(unsigned long)(first+k<n?first+k:n),(unsigned long)n);
-    g.text(-1,buf,mint);
+    g.text(-1,buf,radioAccent());
     if(g.draw){
         const int top=62,pitch=4*g.h/k;
         for(int i=0;i<k && first+i<n;i++){
@@ -161,6 +161,7 @@ static void saveSub(const String &path,Loaded &v){
 }
 
 static void review(const String &path){
+    UltraViewing viewing;
     Loaded v;
     load(path,v);
     if(v.error)Serial.printf("[OOK] view %s error=%s\n",v.name,v.error);

@@ -7,6 +7,12 @@
  */
 
 #include "wardriving.h"
+#if __has_include(<ultra_ui.h>) && !defined(LITE_VERSION)
+#include "modules/lora/ultra_meshcore.h"
+#endif
+#if __has_include(<ultra_ui.h>)
+#include "modules/lora/ultra_mc_phone.h"
+#endif
 #include "core/display.h"
 #include "core/mykeyboard.h"
 #include "core/sd_functions.h"
@@ -160,6 +166,9 @@ void Wardriving::loop() {
 void Wardriving::set_position() {
     double lat = gps.location.lat();
     double lng = gps.location.lng();
+#if __has_include(<ultra_ui.h>) && !defined(LITE_VERSION)
+    if (gps.location.isValid()) UltraMC::setFix(lat, lng);   // MeshCore: distance to the relays
+#endif
 
     if (initial_position_set) distance += gps.distanceBetween(cur_lat, cur_lng, lat, lng);
     else initial_position_set = true;
@@ -316,6 +325,9 @@ void Wardriving::scanWiFiBLE() {
 
     if (scanBLE) {
         if (!bleInitialized || pBLEScan == nullptr) {
+#if __has_include(<ultra_ui.h>)
+    UltraPhone::yield(); // the MeshCore phone link uses the same Bluetooth stack
+#endif
             if (!BLEDevice::init("")) {
                 Serial.println(" Failed to init BLE");
                 file.close();

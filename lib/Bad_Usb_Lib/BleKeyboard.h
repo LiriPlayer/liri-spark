@@ -42,6 +42,8 @@ private:
     String deviceManufacturer;
     uint8_t batteryLevel;
     bool connected = false;
+    volatile bool encrypted = false;
+    volatile uint16_t connHandle = 0xFFFF;
     uint32_t _delay_ms = 7;
     void delay_ms(uint64_t ms);
     volatile uint8_t _hostLeds = 0;
@@ -76,6 +78,11 @@ public:
     void releaseAll(void) override;
     bool isConnected(void);
     void setBatteryLevel(uint8_t level);
+    // Liri remote (24.12.2026): paired and the host really listens to the keys
+    static bool justWorks;                       // true: do not ask for MITM (the watch has no code entry)
+    bool ready() { return connected && encrypted && m_subCount > 0; }
+    bool advertise();                            // visible again after a disconnect; true = just started
+    void secure();                               // ask a connected host to pair / encrypt
     void setName(const String &deviceName);
     void setDelay(uint32_t ms);
     bool hasLedState() override { return true; }

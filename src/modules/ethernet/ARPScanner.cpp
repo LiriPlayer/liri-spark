@@ -245,10 +245,11 @@ ScanHostMenu:
     }
     addOptionToMainMenu();
 
-    loopOptions(options);
+    const int sel = loopOptions(options);
     options.clear();
 
-    if (!returnToMenu) goto ScanHostMenu;
+    // L3: Zurück/Esc returns -1 -> leave Scan Hosts (back to the Wi-Fi menu); a ran entry (>=0) re-shows the list.
+    if (!returnToMenu && sel >= 0) goto ScanHostMenu;
     hostslist_eth.clear();
 }
 

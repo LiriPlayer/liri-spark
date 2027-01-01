@@ -8,7 +8,12 @@
 
 void ConnectMenu::optionsMenu() {
     options = {
-#ifndef LITE_VERSION
+#if __has_include(<ultra_ui.h>)
+        {"Datei senden",      [=]() { FileSharing().sendFile(); }        },
+        {"Datei empfangen",   [=]() { FileSharing().receiveFile(); }     },
+        {"Befehle senden",    [=]() { EspSerialCmd().sendCommands(); }   },
+        {"Befehle empfangen", [=]() { EspSerialCmd().receiveCommands(); }},
+#elif !defined(LITE_VERSION)
         {"Send File", [=]() { FileSharing().sendFile(); }        },
         {"Recv File", [=]() { FileSharing().receiveFile(); }     },
 
@@ -18,7 +23,11 @@ void ConnectMenu::optionsMenu() {
     };
     addOptionToMainMenu();
 
+#if __has_include(<ultra_ui.h>)
+    loopOptions(options, MENU_TYPE_SUBMENU, "Transfer"); // E3c: label only, internal name stays
+#else
     loopOptions(options, MENU_TYPE_SUBMENU, getName().c_str());
+#endif
 }
 
 void ConnectMenu::drawIcon(float scale) {

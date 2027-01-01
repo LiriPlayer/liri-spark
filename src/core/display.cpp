@@ -5,6 +5,9 @@
 #include "ultra_activity.h"
 #include "ultra_time.h"
 #include "ultra_theme.h"
+#include "ultra_groups.h"   // E3: menu groups (pure)
+#include "ultra_german.h"   // N6: German text at drawing time
+#include "ultra_menu_ui.h"  // E5: Inter-Texte, Symbole, Kopf/Fuss nach Schriftprobe
 #define ULTRA_ROUNDED_UI 1
 #endif
 #include "epaper.h"
@@ -145,67 +148,103 @@ static const Letter &next(const String &s,int &i) {
     while(i<int(s.length()) && (s[i]&192)==128) ++i;
     return letters['?'-32];
 }
+// E5: Masse mit Inter (Kachelschrift der Ausrichtung), gleiche Schnittstelle wie bisher.
+static const UltraFaceTypes::Font &tileFont() {
+    return UltraType::font(tftWidth>tftHeight?UltraFaceData::MF_TILE_Q:UltraFaceData::MF_TILE_H);
+}
+static int tileTrack() { return tftWidth>tftHeight?0:-2; }
 static int fit(const String &s,int from,int room,bool words) {
+    const char *b=s.c_str()+from;
+    const uint8_t *p=(const uint8_t *)b;
     int end=from,word=from;
-    while(end<int(s.length())) {
-        int i=end;
-        room-=next(s,i).advance;
-        if(room<0) return words && word>from ? word : end;
-        if(s[end]==' ') word=i;
-        end=i;
+    while(*p) {
+        const uint8_t *q=p; UltraMenu::nextCp(q);
+        if(UltraMenu::width4(tileFont(),b,tileTrack(),int(q-(const uint8_t*)b))/4>room) return words && word>from ? word : end;
+        if(*p==' ' || *p=='-') word=from+int(q-(const uint8_t*)b);   // N6: "Liri-/Fernbedienung"
+        p=q; end=from+int(p-(const uint8_t*)b);
     }
     return end;
 }
 }
+static void ultraPlotPx(int x,int y,uint16_t c) { auto *cv=tft.native(); if(cv) cv->drawPixel(x,y,c); }
 int ultraTextWidth(const String &s) {
-    int width=0;
-    for(int i=0;i<int(s.length());) width+=MenuType::next(s,i).advance;
-    return width;
+    return UltraMenu::width(MenuType::tileFont(),s.c_str(),MenuType::tileTrack());
 }
 void ultraText(const String &s,int cx,int cy,int room,uint16_t ink,uint16_t bg) {
-    using namespace MenuType;
-    int width=0;
-    const int n=s.length();
-    for(int i=0;i<n;) width+=next(s,i).advance;
-    if(width>room) {
-        if(room<16) return;
-        ultraText(s.substring(0,fit(s,0,room-16,false))+"..",cx,cy,room,ink,bg);
-        return;
-    }
     if(tft.getLogging()) {
         tft.setTextColor(ink,bg);
         tft.setTextSize(FP);
         tft.log_drawString(s,DRAWCENTRESTRING,cx,cy-8);
         tft.drawString("",0,0); // end the logger's draw scope without painting bitmap text
     }
-    auto *canvas=tft.native();
-    if(!canvas) return;
-    const uint16_t shades[]={bg,blendColors(bg,ink,85),blendColors(bg,ink,170),ink};
-    int x=cx-width/2;
-    for(int i=0;i<n;) {
-        const auto &g=next(s,i);
-        int p=g.pos;
-        for(int y=0;y<g.h;y++) for(int j=0;j<g.w;j++,p++) {
-            const int a=(MenuType::bits[p/4]>>((p%4)*2))&3;
-            if(a) canvas->drawPixel(x+g.x+j,cy+8+g.y+y,shades[a]);
+    if(!tft.native() || room<16) return;
+    UltraMenu::plot()=ultraPlotPx;
+    const auto &f=MenuType::tileFont();
+    UltraMenu::textCentre(f,s.c_str(),cx,UltraMenu::baseFor(f,cy),MenuType::tileTrack(),ink,bg,room);
+}
+#include "ultra_time_digits.inc"
+// Fixed cells keep the marker still even on transitions such as 09 -> 10.
+void ultraToolTime(const char *time,int cy,int field,bool recording){
+    const int n=strlen(time);
+    const bool small=n>8;
+    const int w=small?25:42,h=small?36:56;
+    const int left=(tftWidth-w*n)/2, top=cy-h/2;
+    const auto &p=SparkUI::menu();
+    const uint16_t bg=bruceConfig.bgColor;
+    GuitionCanvasGuard frame;
+    tft.fillRect(24,cy-33,tftWidth-48,72,bg);
+    if(left<24 || !tft.native()){ultraText(time,tftWidth/2,cy,tftWidth-64,p.text,bg);return;}
+    for(int j=0;j<n;++j){
+        const char ch=time[j];
+        const int id=ch>='0' && ch<='9'?ch-'0':ch==':'?10:ch=='/'?11:12;
+        const auto *pix=(small?ToolTime::digits38:ToolTime::digits62)+id*w*h/2;
+        const uint16_t ink=recording?0xfaaa:field==j/3 && id<10?p.accent:id==10?p.secondary:p.text;
+        uint16_t shade[16];for(int k=0;k<16;++k)shade[k]=UltraMenu::over(ink,bg,k*17);
+        for(int k=0;k<w*h;++k){
+            const int a=(pix[k/2]>>(k%2?0:4))&15;
+            if(a)ultraPlotPx(left+j*w+k%w,top+k/w,shade[a]);
         }
-        x+=g.advance;
     }
+    if(field>=0 && field<3)tft.fillRoundRect(left+field*3*w+4,cy+32,2*w-8,4,2,p.accent);
+}
+UltraMenu::Theme ultraMenuTheme() {
+    const auto &p=SparkUI::menu();
+    return {p.accent,p.secondary,p.surface,p.active};
+}
+// E5: Kopf nach Vorlage (hoch zweizeilig mit Elternname, quer Titel links/Eltern rechts).
+const char *ultraHeaderStatus=nullptr; // E5: Schnellzugriff zeigt den Akku statt der Uhrzeit
+void ultraMenuHeader(const char *title,const char *parent,int pages,int page) {
+    UltraMenu::plot()=ultraPlotPx;
+    char clock[8]="";
+    if(clock_set) { const tm t=ultraLocal(_rtc.getTimeStruct()); snprintf(clock,sizeof clock,"%02d:%02d",t.tm_hour,t.tm_min); }
+    const bool q=tftWidth>tftHeight;
+    if(ultraHeaderStatus && !strcmp(title,"Schnellzugriff")){
+        const auto &p=SparkUI::menu();
+        const int x=tftWidth-152, cy=q?42:44;
+        const auto &f=UltraType::font(q?UltraFaceData::MF_TITLE_Q:UltraFaceData::MF_TITLE_H);
+        UltraMenu::text(f,title,56,UltraMenu::baseFor(f,cy),-4,p.text,0,x-62);
+        UltraMenu::rr(x,cy-21,100,42,21,p.active,0);
+        const auto &small=UltraType::font(UltraFaceData::MF_STAT);
+        UltraMenu::textCentre(small,ultraHeaderStatus,x+41,UltraMenu::baseFor(small,cy),-2,p.text,p.active,64);
+        UltraMenu::icon("next",21,x+72,cy-10,p.accent,p.active);
+        return;
+    }
+    UltraMenu::header(q,title,parent,pages,page,clock_set?clock:nullptr,ultraMenuTheme(),tftWidth);
 }
 
 #endif
 void TouchFooter(uint16_t color) {
 #if defined(HAS_TOUCH)
 #ifdef ULTRA_ROUNDED_UI
-    const int top = tftHeight;
+    const int top = tftHeight-(ultraStepKeys?40:0);
     tft.setTextColor(color);
     tft.setTextSize(FP);
     for (int i = 0; i < 3; i++) {
         const int left = UltraUI::footerEdge(tftWidth, i) + 2;
         const int right = UltraUI::footerEdge(tftWidth, i + 1) - 2;
         const uint16_t bg=i==1?SparkUI::menu().focus:SparkUI::menu().active;
-        tft.fillRoundRect(left,top,right-left,UltraUI::footerHeight,11,bg);
-        ultraText(i==0?"<":i==1?"OK":">",(left+right)/2,top+11,right-left-10,i==1?0:0xffff,bg);
+        tft.fillRoundRect(left,top,right-left,ultraStepKeys?48:UltraUI::footerHeight,11,bg);
+        ultraText(i==0?(ultraStepKeys?"-":"<"):i==1?"OK":(ultraStepKeys?"+":">"),(left+right)/2,top+(ultraStepKeys?24:11),right-left-10,i==1?0:0xffff,bg);
     }
     tft.setTextSize(FM);
 #else
@@ -407,6 +446,19 @@ std::vector<String> wrapText(const String &text, int maxCharsPerLine) {
 ** Function name: displayRedStripe
 ** Description:   Display Red Stripe with information (supports multi-line text wrapping)
 ***************************************************************************************/
+#ifdef ULTRA_ROUNDED_UI
+// NL3: everything behind a message at 3/8 brightness, so it stands out and the buttons look inactive.
+// Two RGB565 pixels per step, rotation does not matter. Call with the display lock held.
+static void ultraDimScreen() {
+    auto *canvas = static_cast<Arduino_Canvas *>(tft.native());
+    uint32_t *px = canvas ? reinterpret_cast<uint32_t *>(canvas->getFramebuffer()) : nullptr;
+    if (!px) return;
+    for (size_t n = size_t(tft.width()) * tft.height() / 2; n; --n, ++px) {
+        const uint32_t c = *px;
+        if (c) *px = ((c >> 2) & 0x39E739E7u) + ((c >> 3) & 0x18E318E3u);
+    }
+}
+#endif
 void displayRedStripe(const String &text, uint16_t fgcolor, uint16_t bgcolor) {
     // detect if not running in interactive mode -> show nothing onscreen and return immediately
     // if (server || isSleeping || isScreenOff) return; // webui is running
@@ -414,19 +466,24 @@ void displayRedStripe(const String &text, uint16_t fgcolor, uint16_t bgcolor) {
 #ifdef ULTRA_ROUNDED_UI
     GuitionCanvasGuard frame;
     const int w=tftWidth-80;
+    const String german(UltraGerman::say(text.c_str()));
     const int rows=(tftHeight-104)/27;
     int cuts[20]={},used=0;
-    while(used<min(rows,19) && cuts[used]<int(text.length())) {
-        const int end=MenuType::fit(text,cuts[used],w-36,true);
+    while(used<min(rows,19) && cuts[used]<int(german.length())) {
+        const int end=MenuType::fit(german,cuts[used],w-36,true);
         cuts[++used]=end;
     }
     const int height=used*27+34,top=(tftHeight-height)/2;
+    const uint16_t edge=bgcolor==TFT_BLUE?SparkUI::menu().accent:bgcolor;
+    if(bgcolor==TFT_BLUE)tft.fillScreen(TFT_BLACK);
+    else if(bgcolor==TFT_RED || bgcolor==TFT_YELLOW || bgcolor==TFT_DARKGREEN)ultraDimScreen();
+    tft.fillRoundRect(37,top-3,w+6,height+6,23,edge);
     tft.fillRoundRect(40,top,w,height,20,SparkUI::menu().surface);
-    tft.fillRoundRect(tftWidth/2-24,top+6,48,5,2,bgcolor);
+    tft.fillRoundRect(tftWidth/2-24,top+6,48,5,2,edge);
     for(int j=0;j<used;j++) {
-        String line=text.substring(cuts[j],cuts[j+1]);
+        String line=german.substring(cuts[j],cuts[j+1]);
         line.trim();
-        if(j==used-1 && cuts[used]<int(text.length())) line+="..";
+        if(j==used-1 && cuts[used]<int(german.length())) line+="..";
         ultraText(line,tftWidth/2,top+30+j*27,w-36,TFT_WHITE,SparkUI::menu().surface);
     }
     return;
@@ -700,7 +757,26 @@ void padprint(double n, int digits, int16_t padx) {
     tft.print(n, digits);
 }
 
+#ifdef ULTRA_ROUNDED_UI
+// Free-standing tool lines only. Keep inline print sequences, numeric columns and logging intact.
+static bool ultraToolLine(const char *s,int pad){
+    if(!s || !*s || tft.getLogging() || !tft.native() || tft.getTextSize()!=FP || strchr(s,'\n') || strchr(s,'\r'))return false;
+    const int y=tft.getCursorY(),x=max(34,int(pad*BORDER_PAD_X));
+    const auto &f=UltraType::font(UltraFaceData::MF_PARENT_H);
+    if(tft.getCursorX()>x || y<68 || y+22>tftHeight-42 || UltraMenu::width(f,s)>tftWidth-2*x)return false;
+    GuitionCanvasGuard frame;
+    UltraMenu::plot()=ultraPlotPx;
+    tft.fillRect(x,y,tftWidth-2*x,22,bruceConfig.bgColor);
+    UltraMenu::text(f,s,x,y+16,0,SparkUI::menu().text,bruceConfig.bgColor,tftWidth-2*x);
+    tft.setCursor(x,y+22);
+    return true;
+}
+#endif
 void padprintln(const String &s, int16_t padx) {
+#ifdef ULTRA_ROUNDED_UI
+    if(ultraToolLine(UltraGerman::say(s.c_str()),padx))return;
+    if (const char *de = UltraGerman::say(s.c_str()); de != s.c_str()) { padprintln(de, padx); return; } // N11
+#endif
     if (s.isEmpty()) {
         tft.setCursor(padx * BORDER_PAD_X, tft.getCursorY());
         tft.println(s);
@@ -719,6 +795,10 @@ void padprintln(const String &s, int16_t padx) {
     }
 }
 void padprintln(const char str[], int16_t padx) {
+#ifdef ULTRA_ROUNDED_UI
+    str = UltraGerman::say(str); // N11: whole lines only, before the line is split
+    if(ultraToolLine(str,padx))return;
+#endif
     if (strcmp(str, "") == 0) {
         tft.setCursor(padx * BORDER_PAD_X, tft.getCursorY());
         tft.println(str);
@@ -804,14 +884,18 @@ extern bool ultraMenuRest();
 extern void ultraSlide(int direction);
 extern volatile bool ultraSwipeEnabled;
 extern volatile int ultraDragX, ultraDragY;
+extern volatile uint32_t ultraTapSeq;
+extern volatile int ultraTapX, ultraTapY;
 
 // eigen 13d: bottom navigation of the main tile menu and the submenus, in the
 // style of the case bezel: graphite capsule with an accent outline, home (clock)
 // or back (arrow) as an accent pill in the middle, large chevrons at the sides.
 // drag > 0 pulls the previous page, < 0 the next one (finger follows).
-void ultraPaintNav(bool paging, int drag, bool clock) {
+// E2: page state for the dots of the menu being shown (set by the caller before painting).
+int ultraNavPage = 0, ultraNavPages = 1;
+void ultraPaintNavArrows(bool paging, int drag, bool clock) {
     const auto &p = SparkUI::menu();
-    const uint16_t body = SparkUI::current().menu ? p.surface : 0x18E3;
+    const uint16_t body = p.surface;
     const uint16_t accent = p.focus, pullBg = p.active, pullInk = p.accent, off = 0x528A;
     const int w = tftWidth, x0 = UltraUI::navPad, x1 = w - UltraUI::navPad;
     const int y = UltraUI::navTop(tftHeight), h = UltraUI::navHeight, r = h / 2, cy = y + h / 2;
@@ -849,17 +933,81 @@ void ultraPaintNav(bool paging, int drag, bool clock) {
     }
 }
 
-// Same zones for every tile menu. Taps in the lower part are logged so real
-// finger positions can be read over USB ("[Nav] tap x,y -> slot").
-int ultraNavHit(int x, int y) {
+// E2b: footer with written side buttons instead of chevrons (history view: «< Spitze» «Spitze >»).
+// Same capsule and the same hit zones as the arrow footer (UltraUI::navSlot).
+void ultraPaintNavLabels(const char *left, const char *right) {
+    ultraPaintNavArrows(false, 0, false);
+    const auto &p = SparkUI::menu();
+    const uint16_t body = p.surface;
+    const int w = tftWidth, y = UltraUI::navTop(tftHeight), h = UltraUI::navHeight, cy = y + h / 2;
+    const int l0 = UltraUI::navPad + 6, l1 = UltraUI::navEdge(w, 1) - 4;
+    const int r0 = UltraUI::navEdge(w, 2) + 4, r1 = w - UltraUI::navPad - 6;
+    tft.fillRoundRect(l0, y + 6, l1 - l0, h - 12, (h - 12) / 2, body);
+    tft.fillRoundRect(r0, y + 6, r1 - r0, h - 12, (h - 12) / 2, body);
+    ultraText(left, (l0 + l1) / 2, cy, l1 - l0 - 6, p.text, body);
+    ultraText(right, (r0 + r1) / 2, cy, r1 - r0 - 6, p.text, body);
+}
+// Old footer with arrows: still used by the signal meter and the history view (own meaning there).
+int ultraNavHitArrows(int x, int y) {
     const int slot = UltraUI::navSlot(tftWidth, tftHeight, x, y);
     if (y >= tftHeight - 90) Serial.printf("[Nav] tap %d,%d -> %d\n", x, y, slot);
     return slot;
 }
+// E2: one action at the bottom + page dots top right. drag is ignored (no chevrons to pull).
+void ultraPaintNav(bool paging, int drag, bool clock) {
+    (void)drag;
+    // E5: Fussaktion frei auf Schwarz (Symbol + «Zurück»/«Uhr»), Trefferzone unverändert (pillSlot).
+    // Mitte der Fusszeile laut Vorlage: hoch 460 (Leiste 428-493), quer 373 (341-405), auch im Fussbereich.
+    const int w = tftWidth, y = UltraUI::navTop(tftHeight), full = tftHeight + TOUCH_FOOTER_HEIGHT;
+    const int cy = w > tftHeight ? full - 37 : full - 42;
+    // E5e: erst unter der letzten Kachelzeile loeschen (quer Kacheln bis y 336, vorher ab 328).
+    const int clearTop = w > tftHeight ? 338 : y - 2;
+    tft.fillRect(0, clearTop, w, full - clearTop, TFT_BLACK);
+    UltraMenu::plot() = ultraPlotPx;
+    UltraMenu::footer(w > tftHeight, clock, w / 2, cy, ultraMenuTheme());
+    const int pages = paging ? max(2, ultraNavPages) : 1;
+    if (pages > 1) {   // S15: gleiche Geometrie wie Kopfgrenze und Trefferzone (UltraUI::pager*)
+        const bool q = w > tftHeight;
+        const int n = UltraUI::dotsShown(pages), x0 = UltraUI::pagerClearX(w, q, pages);
+        const int span = q ? (n - 1) * UltraUI::dotsPitch + 16 : w - UltraUI::pagerRight + 6 - x0;
+        tft.fillRect(x0, UltraUI::pagerY(q) - 10, span, 20, TFT_BLACK);
+        UltraMenu::pager(q, pages, ultraNavPage, ultraMenuTheme(), w);
+    }
+}
+// Same zones for every tile menu. Taps in the lower part are logged so real
+// finger positions can be read over USB ("[Nav] tap x,y -> slot").
+int ultraNavHit(int x, int y) {
+    const int slot = UltraUI::pillSlot(tftWidth, tftHeight, x, y, ultraNavPages);
+    if (y >= tftHeight - 90 || slot == 2) Serial.printf("[Nav] tap %d,%d -> %d\n", x, y, slot);
+    return slot;
+}
 
 namespace {
-constexpr int tileCount = 6;
-constexpr int tileGap = 10;
+// E2b: tiles per page depend on the orientation (file lists in landscape: 3 wide rows).
+inline bool ultraWideList(const char *title) { return tftWidth > tftHeight && title && title[0] == '/'; }
+// E5: Sonderraster der Vorlage. 1 Zeilen (Design/Zifferblatt hoch), 2 Themen (2x4 / 4x2), 3 Ruheuhr (1+8 / 3x3).
+inline int ultraKind(const char *title, int count = -1) {
+    if (!title) return 0;
+    if (!strcmp(title,"Menüschrift") || !strcmp(title,"Ziffernschrift")) return 7;
+    if (!strcmp(title,"WLAN-Netze") || !strcmp(title,"BLE-Geräte")) return 5;
+    if (!strcmp(title,"Datei löschen?") || !strcmp(title,"Alles löschen?")) return 6;
+    if (!strcmp(title, "Design") || !strcmp(title, "Zifferblatt")) return 1;
+    if (!strcmp(title, "Themen") && (count < 0 || count == SparkUI::Count - 1)) return 2;
+    if (!strcmp(title, "Ruheuhr") && (count < 0 || count == SparkUI::Dims)) return 3;
+    if (!strcmp(title, "Schnellzugriff") && (count < 0 || count == 6)) return 4;
+    return 0;
+}
+inline int ultraTilesOn(const char *title) {
+    switch (ultraKind(title)) {
+        case 1: return tftWidth > tftHeight ? 6 : 5;
+        case 2: return 8;
+        case 3: return 9;
+        case 5: return tftWidth>tftHeight ? 3 : 4;
+        case 6: return 3;
+        case 7: return 5;
+        default: return UltraUI::tilesPerPage(tftWidth, tftHeight, ultraWideList(title));
+    }
+}
 
 struct UltraMenuRect {
     int x, y, w, h;
@@ -867,11 +1015,37 @@ struct UltraMenuRect {
 };
 
 // The same half-open boxes drive drawing and hit tests, including the last page.
-UltraMenuRect ultraTile(int slot) {
-    const int x = 34, y = UltraUI::listTop;
-    const int dx = (tftWidth - 2 * x + tileGap) / 2;
-    const int dy = (tftHeight - 50 - y + tileGap) / 3;
-    return {x + (slot % 2) * dx, y + (slot / 2) * dy, dx - tileGap, dy - tileGap};
+UltraMenuRect ultraTile(int slot, bool wide = false, int kind = 0) {
+    const bool q = tftWidth > tftHeight;
+    // Zeilenhoehe 61,6 / Schritt 69,6 (hoch), Themen 177 x 79 / Schritt 87, quer 4 x 2 bzw. 3 x 3 im Raster 458 x 263
+    if (kind == 7) return {26,(q?73:80)+slot*(q?53:67),int(tftWidth)-52,q?48:62};
+    if (kind == 5) return {24,(q?73:79)+slot*(q?89:86),int(tftWidth)-48,q?81:78};
+    if (kind == 6) {
+        const int half=(int(tftWidth)-56)/2;
+        if(slot==2)return {24,82,int(tftWidth)-48,q?140:190};
+        return {24+slot*(half+8),q?232:282,half,92};
+    }
+    if (kind == 1 && !q) return {24, 79 + (slot * 696 + 5) / 10, 362, 62};
+    if (kind == 2) {
+        if (!q) return {24 + (slot % 2) * 185, 79 + (slot / 2) * 87, 177, 79};
+        return {22 + (slot % 4) * 1167 / 10, 73 + (slot / 4) * 136, 108, 127};
+    }
+    if (kind == 3) {
+        if (!q) {
+            if (slot == 0) return {24, 79, 362, 62};
+            const int k = slot - 1;
+            return {24 + (k % 2) * 185, 79 + ((k / 2 + 1) * 696 + 5) / 10, 177, 62};
+        }
+        return {22 + (slot % 3) * 1557 / 10, 73 + (slot / 3) * 91, 147, 82};
+    }
+    const auto t = UltraUI::tile(tftWidth, tftHeight, slot, wide);
+    return {t.x, t.y, t.w, t.h};
+}
+// E5: Sonderraster zeichnen (reine Funktion in ultra_menu_ui.h, auch am PC geprueft).
+bool ultraDrawSpecial(int kind, const Option &o, int slot, const UltraMenuRect &b, bool focus) {
+    UltraMenu::plot() = ultraPlotPx;
+    return UltraMenu::drawSpecial(kind, o.label.c_str(), o.selected, focus, slot, b.x, b.y, b.w, b.h, tftWidth > tftHeight,
+                                  ultraMenuTheme(), SparkUI::themes[SparkUI::current().theme].name, SparkUI::current().face);
 }
 
 void ultraDrawNav(bool paging, int drag = 0) { ultraPaintNav(paging, drag, false); }
@@ -879,7 +1053,21 @@ void ultraDrawNav(bool paging, int drag = 0) { ultraPaintNav(paging, drag, false
 // Word wrap ordinary names. For long paths and identifiers, cycle complete
 // fixed-width chunks on the focused tile only. No pause in the input loop.
 void ultraDrawLabel(const String &source, const UltraMenuRect &b, bool focused,uint16_t ink,uint16_t bg) {
-    const int room=b.w-22, pitch=26, n=source.length();
+    const int room=b.w-16, pitch=26, n=source.length();
+    if(ultraTextWidth(source)>room){
+        const auto &f=UltraType::font(UltraFaceData::MF_PARENT_H);
+        auto fits=[&](const String &v){return UltraMenu::width(f,v.c_str(),-1)<=room;};
+        auto line=[&](const String &v,int y){UltraMenu::textCentre(f,v.c_str(),b.x+b.w/2,UltraMenu::baseFor(f,y),-1,ink,bg,room);};
+        const int cy=b.y+b.h/2;
+        if(fits(source)){line(source,cy);return;}
+        if(source=="Werkseinstellungen"){line("Werks-",cy-12);line("einstellungen",cy+12);return;}
+        if(source=="Einstellungen"){line("Ein-",cy-12);line("stellungen",cy+12);return;}
+        for(int i=1;i<n-1;++i)if(source[i]=='-' || source[i]==' ' || source[i]=='.'){
+            const int k=i+(source[i]!='.');
+            String a=source.substring(0,k),z=source.substring(k);a.trim();z.trim();
+            if(fits(a)&&fits(z)){line(a,cy-12);line(z,cy+12);return;}
+        }
+    }
     const int rows=min(4,max(1,(b.h-12)/pitch));
     int cuts[5]={}, used=0, page=0;
     const uint32_t now=millis(),elapsed=now-s_submenuMarqueeStartMs;
@@ -890,6 +1078,14 @@ void ultraDrawLabel(const String &source, const UltraMenuRect &b, bool focused,u
         while(used<rows && cuts[used]<n) {
             int end=MenuType::fit(source,cuts[used],room,true);
             if(end==cuts[used]) return;
+            if(end<n && n-end<=5){
+                const int dot=source.lastIndexOf('.');
+                if(dot>cuts[used] && dot<end && n-dot<=6)end=dot;
+                else if(n-end==1 && source[end]=='/'){
+                    int k=end-1;while(k>cuts[used] && (uint8_t(source[k])&192)==128)--k;
+                    if(k>cuts[used])end=k;
+                }
+            }
             cuts[++used]=end;
         }
         if(cuts[used]==n && page<int(target)) {
@@ -910,30 +1106,32 @@ void ultraDrawLabel(const String &source, const UltraMenuRect &b, bool focused,u
     }
 }
 
+// N6: name of the menu a group was opened from ("Weitere" exists in System, NFC and Bluetooth).
+const char *s_groupName = nullptr;
+String s_groupParent;
 void ultraDrawSubmenu(int index, std::vector<Option> &opts, const char *title, bool partial) {
     GuitionCanvasGuard frame;
     const int count = static_cast<int>(opts.size());
     if (index < 0 || index >= count) return;
+    const bool wide = ultraWideList(title);
+    const int tileCount = ultraTilesOn(title);
     const int first = index - index % tileCount;
     const int pages = (count + tileCount - 1) / tileCount;
     const auto &p = SparkUI::menu();
-    const bool themed = SparkUI::current().menu != SparkUI::Classic;
+    const bool themed = true; // E4: no Classic menu any more
     const bool newPage = !s_submenuChromeDrawn || first != s_submenuViewFirst;
     if (s_submenuMarqueeIndex != index) s_submenuMarqueeStartMs = millis();
     s_submenuMarqueeActive = false;
     if (newPage) {
         tft.fillScreen(TFT_BLACK);
         tft.setTextDatum(TL_DATUM);
-        drawStatusBar();
-        String heading = title && *title ? String(title) : String("Menu");
+        String heading = title && *title ? String(title) : ultraMenuOwner(); // tool that opened it
+        if (heading.isEmpty()) heading = "Menü";
         heading.replace('\n', ' ');
         heading.replace('\r', ' ');
-        const String page = pages > 1 ? "  " + String(first / tileCount + 1) + "/" + String(pages) : String("");
-        const int room=tftWidth-2*UltraUI::titleInset;
-        const int keep=room-16-int(page.length())*15;
-        if(MenuType::fit(heading,0,room-int(page.length())*15,false)<int(heading.length()))
-            heading=heading.substring(0,MenuType::fit(heading,0,keep,false))+"..";
-        ultraText(heading+page,tftWidth/2,46,room,SparkUI::menu().accent,TFT_BLACK);
+        ultraNavPage = first / tileCount; ultraNavPages = pages;
+        const char *parent = title && title == s_groupName ? s_groupParent.c_str() : UltraMenu::parentOf(heading.c_str());
+        ultraMenuHeader(UltraGerman::say(heading.c_str()),parent,pages,first / tileCount);
         ultraDrawNav(pages > 1);
         s_submenuChromeDrawn = true;
         s_submenuViewFirst = first;
@@ -943,20 +1141,49 @@ void ultraDrawSubmenu(int index, std::vector<Option> &opts, const char *title, b
         const bool focus = index == i;
         if (!newPage && !focus && (partial || i != s_submenuMarqueeIndex)) continue;
         auto &o = opts[i];
-        const auto b = ultraTile(i - first);
+        const int kind = ultraKind(title, count);
+        const auto b = ultraTile(i - first, wide, kind);
         o.x = b.x; o.y = b.y; o.w = b.w; o.h = b.h;
+        if (kind && kind<=4 && ultraDrawSpecial(kind, o, i - first, b, focus)) continue;
         const int radius = 16;
         const bool sample = o.hasColor && title &&
-            ((count==6 && i<4 && !strcmp(title,"Themen")) || (count==5 && !strcmp(title,"Menüfarbe")));
-        const auto &paint = sample ? SparkUI::themes[i + (count==6 ? 1 : 0)] : p;
+            i < SparkUI::Count - 1 && count == SparkUI::Count - 1 && !strcmp(title,"Themen");
+        const auto &paint = sample ? SparkUI::themes[i + 1] : p;
         const uint16_t fill = focus && !themed && !sample ? 0x3923 :
                               (focus || o.selected ? paint.active : paint.surface);
-        tft.fillRoundRect(b.x, b.y, b.w, b.h, radius, fill);
-        if (themed || focus || o.hasColor || o.selected) {
-            const uint16_t border = focus ? paint.focus : o.selected ? paint.accent :
-                                    o.hasColor ? o.color : paint.edge;
-            for (int d = 0; d < (focus ? 3 : 1); ++d)
-                tft.drawRoundRect(b.x + d, b.y + d, b.w - 2 * d, b.h - 2 * d, radius - d, border);
+        // E5: Flaeche ohne Umriss, Auswahl nur ueber die Flaeche (Vorlage); Farbkacheln behalten ihre Farbkante.
+        (void)radius;
+        UltraMenu::plot()=ultraPlotPx;
+        UltraMenu::rr(b.x, b.y, b.w, b.h, tftWidth > tftHeight ? 21 : 24, fill, TFT_BLACK);
+        if (o.hasColor && !sample) tft.drawRoundRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2, 20, o.color);
+        if(kind==7){
+            const bool digits=!strcmp(title,"Ziffernschrift");
+            const int id=i-int(digits);
+            const auto &f=UltraType::menuSets[id>=0 && id<4?id:0][UltraFaceData::MF_TILE_Q];
+            const int cy=b.y+b.h/2;
+            UltraMenu::text(f,o.label.c_str(),b.x+15,UltraMenu::baseFor(f,cy),-1,p.text,fill,b.w-186);
+            UltraMenu::textCentre(f,digits?"12:34":"Liri 12:34",b.x+b.w-101,UltraMenu::baseFor(f,cy),-1,p.secondary,fill,120);
+            if(o.selected)UltraMenu::icon("check",21,b.x+b.w-33,cy-10,p.accent,fill);
+            continue;
+        }
+        if(kind==5 && o.label.lastIndexOf('\n')>=0){
+            const int cut=o.label.lastIndexOf('\n'),cy=b.y+b.h/2;
+            const auto &f=UltraType::font(UltraFaceData::MF_PARENT_H);
+            UltraMenu::text(MenuType::tileFont(),o.label.substring(0,cut).c_str(),b.x+16,cy-4,-1,p.text,fill,b.w-32);
+            UltraMenu::text(f,o.label.c_str()+cut+1,b.x+16,cy+21,0,p.secondary,fill,b.w-32);
+            continue;
+        }
+        if(kind==6 && i==2){ultraDrawLabel(o.label,b,false,p.text,fill);continue;}
+        if(o.label=="Löschen" || (o.label.startsWith("Ja, ") && o.label.endsWith("löschen"))){
+            ultraDrawLabel(o.label,b,focus,0xfc8f,fill);continue;
+        }
+        if (const char *ic = UltraMenu::iconFor(o.label.c_str())) {
+            if (!sample && !o.hasColor && ultraTextWidth(o.label) <= b.w - (tftWidth > tftHeight ? 6 : 16)) {   // S16: wie card()
+                UltraMenu::card(tftWidth > tftHeight, b.x, b.y, b.w, b.h, o.label.c_str(), ic, focus,
+                                tftWidth < tftHeight && ((i - first) % 2), ultraMenuTheme(),
+                                !o.enabled ? 0x8410 : (o.selected ? p.accent : 0xf7df));
+                continue;
+            }
         }
         if (sample) {
             const int cx=b.x+b.w/2, cy=b.y+b.h/2;
@@ -971,7 +1198,7 @@ void ultraDrawSubmenu(int index, std::vector<Option> &opts, const char *title, b
             }
             continue;
         }
-        if (o.hasColor && title && strcmp(title,"Farben")==0 && count==6) {
+        if (o.hasColor && title && strcmp(title,"Farben")==0 && count==7) {
             const int cx=b.x+b.w/2, cy=b.y+b.h/2;
             ultraText(o.label,cx,cy-15,b.w-14,TFT_WHITE,fill);
             tft.fillRoundRect(cx-36,cy+4,72,22,11,o.color);
@@ -991,14 +1218,14 @@ void ultraDrawSubmenu(int index, std::vector<Option> &opts, const char *title, b
         }
         if (o.selected || o.hasColor)
             tft.fillRoundRect(b.x + b.w / 2 - 14, b.y + 5, 28, 4, 2, o.hasColor ? o.color : SparkUI::menu().accent);
-        ultraDrawLabel(o.label,b,focus,!o.enabled ? 0x8410 : (o.selected ? p.accent : p.text),fill);
+        ultraDrawLabel(wide ? o.label : String(UltraGerman::say(o.label.c_str())),b,focus,!o.enabled ? 0x8410 : (o.selected ? p.accent : p.text),fill);
     }
     s_submenuMarqueeIndex = index;
     tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
     tft.setTextSize(FP);
 }
 
-int ultraTurnPage(const std::vector<Option> &opts, int index, int direction) {
+int ultraTurnPage(const std::vector<Option> &opts, int index, int direction, int tileCount) {
     const int count = static_cast<int>(opts.size());
     const int pages = (count + tileCount - 1) / tileCount;
     int p = index / tileCount;
@@ -1016,11 +1243,101 @@ int ultraTurnPage(const std::vector<Option> &opts, int index, int direction) {
 **  Function: loopOptions
 **  Where you choose among the options in menu
 **********************************************************************/
+#ifdef ULTRA_ROUNDED_UI
+// E3 · grouped module menus (table in ultra_groups.h). Shows groups, then the group's items; the
+// picked item's callback runs as usual and its ORIGINAL index is returned, so the Bruce menu code
+// is unchanged. Back rule: Back in a group → top level with that group selected; after an action
+// the caller rebuilds its menu at once (< 1.5 s) and we reopen the same group with the same item.
+// Title tap: optional action for the menu being shown (Schnellzugriff: Akku im Kopf).
+std::function<void()> ultraTitleTap;
+static bool s_groupPass = false;
+// E3c · Back rule for plain lists: an item ran and the caller reopens the same list (same title and
+// size) within 1.5 s with index 0 → the item stays selected (e.g. GPS › Aufzeichnungen › Back).
+static struct { String title; int index = 0, count = 0; uint32_t at = 0; } s_itemResume;
+static struct { String title; int group = -1, item = 0, top = 0; uint32_t at = 0; } s_groupResume;
+static int ultraGroupedOptions(std::vector<Option> &options, const UltraGroups::Table &t, const char *title, int index) {
+    const int n = static_cast<int>(options.size());
+    std::vector<int> gid(n), count(t.groupCount, 0);
+    for (int i = 0; i < n; ++i) {
+        gid[i] = UltraGroups::groupOf(t, options[i].label.c_str());
+        if (gid[i] >= 0) ++count[gid[i]];
+    }
+    // Top level: direct items in their original order, then the groups in table order ("Weitere"
+    // last). A group with one member shows that item directly at the group's place.
+    struct Entry { int orig, group; };
+    std::vector<Entry> entries;
+    for (int i = 0; i < n; ++i)
+        if (gid[i] == UltraGroups::direct) entries.push_back({i, -1});
+    for (int g = 0; g < t.groupCount; ++g) {
+        if (count[g] > 1) { entries.push_back({-1, g}); continue; }
+        for (int i = 0; i < n && count[g] == 1; ++i)
+            if (gid[i] == g) { gid[i] = UltraGroups::direct; entries.push_back({i, -1}); break; }
+    }
+    if (entries.empty()) return -1;
+    const bool resume = s_groupResume.at && millis() - s_groupResume.at < 1500 && s_groupResume.title == title;
+    int topSel = resume ? s_groupResume.top : 0, openGroup = resume ? s_groupResume.group : -1;
+    int itemSel = resume ? s_groupResume.item : 0;
+    s_groupResume.at = 0;
+    if (!resume && index > 0 && index < n) {
+        for (int e = 0; e < (int)entries.size(); ++e)
+            if (entries[e].orig == index || (entries[e].group >= 0 && entries[e].group == gid[index])) topSel = e;
+    }
+    if (topSel >= (int)entries.size()) topSel = 0;
+    auto remember = [&](int group, int item) {
+        s_groupResume.title = title; s_groupResume.group = group; s_groupResume.item = item;
+        s_groupResume.top = topSel; s_groupResume.at = millis();
+    };
+    while (true) {
+        if (openGroup < 0) {
+            std::vector<Option> top;
+            for (auto &e : entries) {
+                if (e.orig >= 0) top.push_back(options[e.orig]);
+                else top.emplace_back(String(t.groups[e.group]), std::function<void()>());
+            }
+            s_groupPass = true;
+            const int sel = loopOptions(top, MENU_TYPE_SUBMENU, title, topSel);
+            s_groupPass = false;
+            if (sel < 0 || sel >= (int)entries.size()) return -1;
+            topSel = sel;
+            if (entries[sel].orig >= 0) { remember(-1, 0); return entries[sel].orig; } // already ran
+            if (returnToMenu || ultraStopping()) return -1;
+            openGroup = entries[sel].group;
+            itemSel = 0;
+        }
+        std::vector<Option> sub;
+        std::vector<int> map;
+        for (int i = 0; i < n; ++i)
+            if (gid[i] == openGroup) { sub.push_back(options[i]); map.push_back(i); }
+        if (sub.empty()) { openGroup = -1; continue; }
+        s_groupName = t.groups[openGroup];
+        s_groupParent = title;
+        if (s_groupParent.indexOf(" (") > 0) s_groupParent = s_groupParent.substring(0, s_groupParent.indexOf(" ("));
+        const int s = loopOptions(sub, MENU_TYPE_SUBMENU, t.groups[openGroup], min(itemSel, (int)sub.size() - 1));
+        if (s < 0 || s >= (int)sub.size()) {
+            if (returnToMenu || ultraStopping()) return -1;
+            openGroup = -1; // Back → top level, group stays selected
+            continue;
+        }
+        remember(openGroup, s);
+        return map[s];
+    }
+}
+#endif
+
 int loopOptions(
     std::vector<Option> &options, uint8_t menuType, const char *subText, int index, bool interpreter,
     bool letterShortcuts, uint16_t pageJumpSize, bool border, bool compact
 ) {
     if (options.empty()) return -1;
+#ifdef ULTRA_ROUNDED_UI
+    if (menuType == MENU_TYPE_SUBMENU && !s_groupPass && !ultraStopping()) {
+        if (const auto *table = UltraGroups::find(subText)) return ultraGroupedOptions(options, *table, subText, index);
+    }
+    s_groupPass = false; // only the group list itself bypasses; nested menus group again
+    // Title tap belongs to the menu that set it; nested menus get none.
+    std::function<void()> titleTap;
+    titleTap.swap(ultraTitleTap);
+#endif
     // Submenus and regular (non-compact) menus use the menu from drawSubmenu()
     // Compact menus and the main menu keep the plain drawOptions().
 #ifdef ULTRA_ROUNDED_UI
@@ -1030,6 +1347,7 @@ int loopOptions(
         ~MenuLevel(){--ultraDepth;}
     } level;
     UltraFrameScope menuFrame(false,nullptr);
+    const int listCount=(int)options.size();   // M2: a tool may refill this very vector before we return
     compact=false; // context menus use the same safe tiles and hit targets
 #endif
     const bool itemList = menuType == MENU_TYPE_SUBMENU || (menuType == MENU_TYPE_REGULAR && !compact);
@@ -1080,6 +1398,12 @@ int loopOptions(
         return -1;
     };
 
+#ifdef ULTRA_ROUNDED_UI
+    if (itemList && index == 0 && s_itemResume.at && millis() - s_itemResume.at < 1500 &&
+        s_itemResume.title == (subText ? subText : "") && s_itemResume.count == (int)options.size())
+        index = s_itemResume.index;
+    s_itemResume.at = 0;
+#endif
     if (index < 0 || index >= static_cast<int>(options.size())) index = 0;
     if (!options[index].enabled) {
         int firstEnabled = findFirstEnabled();
@@ -1120,6 +1444,9 @@ int loopOptions(
             );
     }
     if (index >= options.size()) index = 0;
+#ifdef ULTRA_ROUNDED_UI
+    uint32_t seenTap = ultraTapSeq; // A4: a tap while a page turns is kept
+#endif
     bool firstRender = true;
     bool tapActivate = false; // A touch tap on an item, activate it like pressing Enter/SEL
     unsigned long menuOpenTs =
@@ -1222,6 +1549,7 @@ int loopOptions(
                     drawSubmenu(index, options, subText);
 #ifdef ULTRA_ROUNDED_UI
                     if (slideDir) ultraSlide(0);
+                    else seenTap = ultraTapSeq;
                     slideDir = 0;
 #endif
                 } else
@@ -1258,32 +1586,46 @@ int loopOptions(
             const int dragX = ultraDragX, dragY = ultraDragY;
             const int axis = abs(dragX) >= abs(dragY) ? dragX : dragY;
             const int drag = max(-9, min(9, axis / 5));
-            if (options.size() > tileCount && drag != lastDrag &&
+            if ((int)options.size() > ultraTilesOn(subText) && drag != lastDrag &&
                 (drag == 0 || millis() - dragAt >= 32)) {
-                ultraDrawNav(true, drag);
+                // E2: no chevrons any more, nothing to repaint while the finger drags.
                 lastDrag = drag;
                 dragAt = millis();
             }
 
-            if (touchPoint.pressed || NextPagePress || PrevPagePress) {
+            if (touchPoint.pressed || seenTap != ultraTapSeq || NextPagePress || PrevPagePress) {
                 inputLock();
-                const bool tapped = touchPoint.pressed;
-                const int tx = touchPoint.x, ty = touchPoint.y;
+                const bool live = touchPoint.pressed;
+                const bool tapped = live || seenTap != ultraTapSeq;
+                const int tx = live ? touchPoint.x : ultraTapX, ty = live ? touchPoint.y : ultraTapY;
+                seenTap = ultraTapSeq;
                 int dir = NextPagePress ? 1 : (PrevPagePress ? -1 : 0);
                 NextPagePress = false; PrevPagePress = false;
                 touchPoint.pressed = false;
                 AnyKeyPress = false;
                 inputUnlock();
+                if (!dir && tapped && titleTap && ty < UltraUI::listTop - 2 &&
+                    UltraUI::pillSlot(tftWidth, tftHeight, tx, ty, ultraNavPages) != 2) {
+                    titleTap(); // E3: e.g. Schnellzugriff "Akku 92 %" → Verlauf
+                    if (returnToMenu || ultraStopping()) { index = -1; break; }
+                    s_submenuChromeDrawn = false;
+                    redraw = true;
+                    continue;
+                }
                 if (!dir && tapped) {
                     const int nav = ultraNavHit(tx, ty);
                     if (nav == 1) {
-                        if(ultraBack()) continue;
+                        // L3: the "Zurück" pill pops exactly one menu level (like hardware Esc).
+                        // Only the live session overlay (watch face over a running tool, mode==1)
+                        // steps through its own layers; any other state must not trap the menu.
+                        if(ultraOverlayActive() && ultraBack()) continue;
                         index = -1;
                         break;
                     }
                     if (nav == 0) dir = -1;
                     else if (nav == 2) dir = 1;
                     else {
+                        const int tileCount = ultraTilesOn(subText);
                         int first = index - index % tileCount;
                         for (int pos = first; pos < min(int(options.size()), first + tileCount); ++pos) {
                             if (options[pos].enabled && options[pos].contain(tx, ty)) {
@@ -1295,12 +1637,11 @@ int loopOptions(
                     }
                 }
                 if (dir) {
-                    const int target = ultraTurnPage(options, index, dir);
+                    const int target = ultraTurnPage(options, index, dir, ultraTilesOn(subText));
                     if (target != index) slideDir = dir;
                     index = target;
                     lastDrag = 0;
-                    ultraDrawNav(options.size() > tileCount);
-                    redraw = true;
+                    redraw = true; // E2: the new page repaints pill and dots
                     continue;
                 }
                 if (tapActivate) {
@@ -1636,7 +1977,12 @@ int loopOptions(
     s_subHideSelection = false;
 #endif
 #ifdef ULTRA_ROUNDED_UI
-    if(index<0 && !ultraStopping())ultraChildBack=ultraDepth>1;
+    if(index<0 && !ultraStopping())ultraChildBack=ultraDepth>ultraBaseDepth;   // M2: «Kabel» is a module list one level deeper
+    if(itemList && ultraDepth==ultraBaseDepth)ultraItemRan=index>=0;
+    if(index>=0 && itemList && !ultraStopping()){
+        s_itemResume.title=subText?subText:""; s_itemResume.index=index;
+        s_itemResume.count=listCount; s_itemResume.at=millis();
+    }
     ultraHideMenu();
     if (itemList) ultraSwipeEnabled = false;
 #endif
@@ -2219,6 +2565,22 @@ void drawSubmenu(int index, std::vector<Option> &options, const char *title, boo
 #endif
 }
 
+#ifdef ULTRA_ROUNDED_UI
+// M1: the Bruce tools draw with priColor. Dark blue on black was unreadable: it follows the accent of the
+// design while it is unreadable or still a design accent; any other readable colour the user picked stays.
+void ultraToolColor() {
+    static uint16_t applied = 0;
+    auto lum = [](uint16_t c) {
+        return .2126f * powf((c >> 11) / 31.f, 2.2f) + .7152f * powf((c >> 5 & 63) / 63.f, 2.2f) + .0722f * powf((c & 31) / 31.f, 2.2f);
+    };
+    const uint16_t accent = SparkUI::menu().accent, pri = bruceConfig.priColor;
+    const float a = lum(pri), b = lum(bruceConfig.bgColor);
+    bool follows = pri == applied || pri == accent || (max(a, b) + .05f) / (min(a, b) + .05f) < 4.5f;
+    for (const auto &t : SparkUI::themes) follows = follows || pri == t.accent;
+    if (!follows) return;
+    bruceConfig.priColor = applied = accent;
+}
+#endif
 void drawStatusBar(bool showBattery) {
 #if defined(HIDE_STATUS_BAR)
     // Status bar hidden at build time: keep the border, skip battery, separator, clock and icons.
@@ -2239,16 +2601,27 @@ void drawStatusBar(bool showBattery) {
     const int right = tftWidth - left;
     const int textY = 16;
     tft.fillRect(left, 9, right - left - (showBattery ? 0 : CLOSE_BTN_W), 22, bruceConfig.bgColor);
-    setTftDisplay(left, textY, SparkUI::current().menu ? SparkUI::menu().secondary : 0xa598, FP, bruceConfig.bgColor);
+    setTftDisplay(left, textY, SparkUI::menu().secondary, FP, bruceConfig.bgColor);
+    // M1: same font as the menu header; the screen logger (/getscreen) keeps the plain text calls
+    const bool smooth = tft.native() && !tft.getLogging();
+    auto stat = [&](const String &s, int x, bool rightAligned, uint16_t ink) {
+        const auto &f = UltraType::font(UltraFaceData::MF_STAT);
+        UltraMenu::plot() = ultraPlotPx;
+        UltraMenu::text(f, s.c_str(), rightAligned ? x - UltraMenu::width(f, s.c_str(), -2) : x, UltraMenu::baseFor(f, 20), -2, ink, bruceConfig.bgColor);
+    };
     if (clock_set) {
         updateTimeStr(ultraLocal(_rtc.getTimeStruct()));
-        tft.print(String(timeStr).substring(0, 5));
-    } else tft.print("LIRI SPARK");
+        const String now = String(timeStr).substring(0, 5);
+        if (smooth) stat(now, left, false, SparkUI::menu().secondary); else tft.print(now);
+    } else if (smooth) stat("Liri Spark", left, false, SparkUI::menu().secondary);
+    else tft.print("LIRI SPARK");
     if (showBattery) {
         const int bat = getBattery();
         if (bat > 0) {
             if (bat < 16) tft.setTextColor(TFT_RED, bruceConfig.bgColor);
-            tft.drawRightString(isCharging() ? String("CHG") : String(bat) + "%", right, textY, 1);
+            const String level = isCharging() ? String("CHG") : String(bat) + "%";
+            if (smooth) stat(level, right, true, bat < 16 ? TFT_RED : SparkUI::menu().secondary);
+            else tft.drawRightString(level, right, textY, 1);
             tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
         }
     }
@@ -2367,7 +2740,13 @@ void drawStatusBar(bool showBattery) {
 }
 
 void drawMainBorder(bool clear) {
+#ifdef ULTRA_ROUNDED_UI
+    ultraToolColor();
+#endif
     if (clear) {
+#ifdef ULTRA_ROUNDED_UI
+        canvasHoldFlush(400); // 22.12.2026 user: kein Zwischenbild, altes Bild bleibt bis der neue Bildschirm steht
+#endif
         tft.drawPixel(0, 0, 0);
         tft.fillScreen(bruceConfig.bgColor);
     }
@@ -2395,7 +2774,7 @@ void printTitle(const String &title) {
 #ifdef ULTRA_ROUNDED_UI
     GuitionCanvasGuard frame;
     tft.fillRect(48,34,tftWidth-96,29,bruceConfig.bgColor);
-    ultraText(title,tftWidth/2,48,tftWidth-116,SparkUI::menu().accent,bruceConfig.bgColor);
+    ultraText(UltraGerman::say(title.c_str()),tftWidth/2,48,tftWidth-116,SparkUI::menu().accent,bruceConfig.bgColor);
     setTftDisplay(36,68,TFT_WHITE,FP,bruceConfig.bgColor);
     return;
 #endif
@@ -2418,7 +2797,7 @@ void printTitle(const String &title) {
 
 void printSubtitle(const String &subtitle, bool withLine) {
 #ifdef ULTRA_ROUNDED_UI
-    ultraText(subtitle,tftWidth/2,80,tftWidth-84,TFT_WHITE,bruceConfig.bgColor);
+    ultraText(UltraGerman::say(subtitle.c_str()),tftWidth/2,80,tftWidth-84,TFT_WHITE,bruceConfig.bgColor);
     if(withLine) tft.drawFastHLine(44,96,tftWidth-88,SparkUI::menu().active);
     setTftDisplay(36,withLine?103:95,TFT_WHITE,FP,bruceConfig.bgColor);
     return;
@@ -3239,7 +3618,7 @@ bool drawImg(
     uint8_t fls = 2;         // 2 for Little FS
     if (&fs == &SD) fls = 0; // 0 for SD
     tft.imageToBin(fls, filename, x, y, center, playDurationMs);
-    if (ext.endsWith("jpg")) return showJpeg(fs, filename, x, y, center);
+    if (ext.endsWith("jpg") || ext.endsWith("jpeg")) return showJpeg(fs, filename, x, y, center);
     else if (ext.endsWith("bmp")) return drawBmp(fs, filename, x, y, center);
     else if (ext.endsWith("png")) return drawPNG(fs, filename, x, y, center);
 

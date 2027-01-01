@@ -6,6 +6,9 @@
 #include "core/main_menu.h"
 #include "core/settings.h"
 #include "core/utils.h"
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_menu_state.h"
+#endif
 #include "core/wifi/wifi_common.h"
 
 /*********************************************************************
@@ -21,6 +24,41 @@ void ConfigMenu::optionsMenu() {
             return;
         }
 
+#if __has_include(<ultra_ui.h>)
+        // E3c: the Bruce submenus Display & UI, Audio, System Config and Power are split into the
+        // System groups (ultra_groups.h). Same functions; the Bruce colour and
+        // theme entries are gone since E7 (28.12.2026), Design replaces them.
+        std::vector<Option> localOptions = {
+            {String("Helligkeit: ")+String(bruceConfig.bright)+" %", [this]() { setBrightnessMenu(); }},
+            {"Ausrichtung", []() { gsetRotation(true); }},
+#if !defined(LITE_VERSION)
+            {String("Ton: ") + (bruceConfig.soundEnabled ? "Ein" : "Aus"),
+             []() { bruceConfig.soundEnabled = !bruceConfig.soundEnabled; bruceConfig.saveFile(); }},
+#if defined(HAS_SPEAKER)
+            {String("Lautstärke: ")+String(bruceConfig.soundVolume)+" %", [this]() { setSoundVolume(); }},
+#endif
+#endif
+            {"Uhrzeit & Zeitzone", [this]() { setClock(); }},
+            {"Startmodul",  [this]() { setStartupApp(); }},
+            {"Module ordnen", []() { extern void ultraArrange(); ultraArrange(); }},
+            {String("Tastatur: ") + bruceConfig.keyboardLang, [this]() { setKeyboardLanguage(); }},
+            {String("Schnellstart: ") + (bruceConfig.instantBoot ? "Ein" : "Aus"),
+             []() { bruceConfig.instantBoot = !bruceConfig.instantBoot; bruceConfig.saveFile(); }},
+            {String("WLAN beim Start: ") + (bruceConfig.wifiAtStartup ? "Ein" : "Aus"),
+             []() { bruceConfig.wifiAtStartup = !bruceConfig.wifiAtStartup; bruceConfig.saveFile(); }},
+            {"Erweitert",   [this]() { advancedMenu(); }},
+            {"Ruhemodus",   setSleepMode},
+            {"Tiefschlaf",  goToDeepSleep},
+            {"Neustart",    []() {
+                 drawMainBorder(true);
+                 if (displayMessage("Neu starten?", "Nein", nullptr, "Ja", TFT_RED) == 1) ESP.restart();
+             }},
+            {"Ausschalten", []() {
+                 drawMainBorder(true);
+                 if (displayMessage("Ausschalten?", "Nein", nullptr, "Ja", TFT_RED) == 1) powerOff();
+             }},
+        };
+#else
         std::vector<Option> localOptions = {
             {"Display & UI",  [this]() { displayUIMenu(); }},
 #ifdef HAS_RGB_LED
@@ -35,6 +73,7 @@ void ConfigMenu::optionsMenu() {
             {"Vibrate",       []() { vibrate(); }          },
 #endif
         };
+#endif
 
 #if __has_include(<ultra_ui.h>)
         extern void ultraSettings(std::vector<Option> &);
@@ -45,7 +84,8 @@ void ConfigMenu::optionsMenu() {
         extern void ultraThemes();
         extern void ultraFavourites();
         localOptions.insert(localOptions.begin(),Option("Themen",ultraThemes));
-        localOptions.emplace_back("Favoriten",ultraFavourites);
+        // E3c: Favoriten → Bedienung › Module ordnen › Plätze tauschen
+        (void)ultraFavourites;
         localOptions.emplace_back("Schnellzugriff",ultraQuickSettings);
         extern void ultraExtras(std::vector<Option>&);
         ultraExtras(localOptions);
@@ -71,10 +111,14 @@ void ConfigMenu::optionsMenu() {
 
         // Exit to Main Menu only if user pressed Back
         if (selected == -1 || selected == localOptions.size() - 1) { return; }
+#if __has_include(<ultra_ui.h>)
+        if (returnToMenu && ultraUnwind()) return; // N9: a setting ended, stay in System
+#endif
         // Otherwise rebuild Config menu after submenu returns
     }
 }
 
+#if !__has_include(<ultra_ui.h>) // E7: replaced by System > Design and Bedienung
 /*********************************************************************
 **  Function: displayUIMenu
 **  Display & UI configuration submenu with auto-rebuild
@@ -84,21 +128,10 @@ void ConfigMenu::displayUIMenu() {
         std::vector<Option> localOptions = {
             {"Brightness",  [this]() { setBrightnessMenu(); }               },
             {"Dim Time",    [this]() { setDimmerTimeMenu(); }               },
-#if __has_include(<ultra_ui.h>)
-            {"Ausrichtung", []() { gsetRotation(true); }},
-#else
             {"Orientation", [this]() { lambdaHelper(gsetRotation, true)(); }},
-#endif
-#if !__has_include(<ultra_ui.h>)
             {"Menu Layout", [this]() { setMainMenuStyleMenu(); }            },
-#endif
             {"UI Color",    [this]() { setUIColor(); }                      },
-#if __has_include(<ultra_ui.h>)
-            {"Themen",      []() { extern void ultraThemes(); ultraThemes(); }},
-            {"UI Theme-Datei", [this]() { setTheme(); }},
-#else
             {"UI Theme",    [this]() { setTheme(); }                        },
-#endif
 #if defined(HAS_RESISTIVE_TOUCH)
             {"Calibrate Touch", []() { calibrateTouch(); }                  },
 #endif
@@ -113,6 +146,7 @@ void ConfigMenu::displayUIMenu() {
     }
 }
 
+#endif
 /*********************************************************************
 **  Function: ledMenu
 **  LED configuration submenu with auto-rebuild for toggles
@@ -257,10 +291,10 @@ void ConfigMenu::advancedMenu() {
                  // Confirmation dialog for destructive action
                  drawMainBorder(true);
                  int8_t choice = displayMessage(
-                     "Are you sure you want\nto Factory Reset?\nAll data will be lost!",
-                     "No",
+                     "Alles zurücksetzen?\nAlle Einstellungen\ngehen verloren!",
+                     "Nein",
                      nullptr,
-                     "Yes",
+                     "Ja",
                      TFT_RED
                  );
 
@@ -409,7 +443,13 @@ void ConfigMenu::switchToUARTSerial() {
     // Configure UART pins and switch serial output
     pinMode(bruceConfigPins.uart_bus.rx, INPUT);
     pinMode(bruceConfigPins.uart_bus.tx, OUTPUT);
+#ifdef ULTRA_CONSOLE_BAUD
+    Serial1.setRxBufferSize(ULTRA_SERIAL_BUFFER);
+    Serial1.setTxBufferSize(ULTRA_SERIAL_BUFFER);
+    Serial1.begin(ULTRA_CONSOLE_BAUD, SERIAL_8N1, bruceConfigPins.uart_bus.rx, bruceConfigPins.uart_bus.tx);
+#else
     Serial1.begin(115200, SERIAL_8N1, bruceConfigPins.uart_bus.rx, bruceConfigPins.uart_bus.tx);
+#endif
     USBserial.setSerialOutput(&Serial1);
 }
 /*********************************************************************

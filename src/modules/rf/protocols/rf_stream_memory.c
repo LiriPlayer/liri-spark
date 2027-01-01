@@ -3,6 +3,7 @@
 #if !defined(LITE_VERSION)
 #include <setjmp.h>
 
+#include <esp_heap_caps.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,14 +11,15 @@ typedef struct {
     void *p;
     size_t n;
 } Allocation;
-static Allocation allocated[512];
+static Allocation *allocated; // eigen B6: 4 KB, only once a decoder runs (PSRAM), was static internal RAM
 static size_t used, total;
 static int active;
 static jmp_buf escape;
 void rf_stream_memory_begin(void) {
     used = 0;
     total = 0;
-    active = 1;
+    if (!allocated) allocated = heap_caps_malloc_prefer(512 * sizeof *allocated, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
+    active = allocated != NULL; // without the list: plain malloc, nothing is cleaned up after an abort
 }
 jmp_buf *rf_stream_memory_jump(void) { return &escape; }
 void rf_stream_memory_fail(void) {

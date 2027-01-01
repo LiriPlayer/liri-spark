@@ -16,13 +16,20 @@
 void RFIDMenu::optionsMenu() {
     options = {
 #if !defined(REMOVE_RFID_HW_INTERFACE)  // Remove Hardware interface menu due to lack of external GPIO
+#if __has_include(<ultra_ui.h>)
+        {"Tag lesen",   [=]() { TagOMatic(); }                     },   // S21: the two everyday entries first
+        {"Dateien",     [=]() { TagOMatic(TagOMatic::LOAD_MODE); } },
+#else
         {"Read tag",    [=]() { TagOMatic(); }                     },
+#endif
 #ifndef LITE_VERSION
         {"Read EMV",    [=]() { EMVReader(); }                     },
         {"Read 125kHz", [=]() { RFID125(); }                       },
 #endif
         {"Scan tags",   [=]() { TagOMatic(TagOMatic::SCAN_MODE); } },
+#if !__has_include(<ultra_ui.h>)
         {"Load file",   [=]() { TagOMatic(TagOMatic::LOAD_MODE); } },
+#endif
         {"Erase data",  [=]() { TagOMatic(TagOMatic::ERASE_MODE); }},
 #endif
     };
@@ -65,7 +72,11 @@ void RFIDMenu::optionsMenu() {
 
     vTaskDelay(pdMS_TO_TICKS(200));
 
+#if __has_include(<ultra_ui.h>)
+    String txt = "NFC";
+#else
     String txt = "RFID";
+#endif
     if (bruceConfigPins.rfidModule == M5_RFID2_MODULE) txt += " (RFID2)";
 #ifdef M5STICK
     else if (bruceConfigPins.rfidModule == PN532_I2C_MODULE) txt += " (PN532-G33)";
@@ -88,10 +99,16 @@ void RFIDMenu::configMenu() {
         {"RFID Module", setRFIDModuleMenu          },
 #endif
         {"Add MIF Key", addMifareKeyMenu           },
+#if !__has_include(<ultra_ui.h>) // the footer goes back; this row opened the parent a second time
         {"Back",        [this]() { optionsMenu(); }},
+#endif
     };
 
+#if __has_include(<ultra_ui.h>)
+    { extern void ultraStayInMenu(const char *); ultraStayInMenu("RFID Config"); }
+#else
     loopOptions(options, MENU_TYPE_SUBMENU, "RFID Config");
+#endif
 }
 
 void RFIDMenu::drawIcon(float scale) {

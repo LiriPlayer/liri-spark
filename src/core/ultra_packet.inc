@@ -9,17 +9,17 @@ static void paint(unsigned seconds,const char *reason,int peak,bool usb){
     header("Empfangen",timer,usb);
     char signal[32]="Pegel wird gemessen";
     if(peak) snprintf(signal,sizeof(signal),"Pegel max. %d dBm",peak);
-    tft.fillRoundRect(34,mid-88,w-68,176,20,slate);
-    ultraText("868,3 MHz",cx,mid-59,w-90,white,slate);
-    ultraText("LoRa   SF9   125 kHz",cx,mid-24,w-90,muted,slate);
-    tft.drawFastHLine(58,mid,w-116,grid);
-    ultraText(signal,cx,mid+23,w-90,white,slate);
-    ultraText(reason?reason:"Warte auf TW14",cx,mid+60,w-90,reason?orange:mint,slate);
-    tft.fillRoundRect(34,h-121,w-68,8,4,grid);
-    tft.fillRoundRect(34,h-121,(w-68)*seconds/30,8,4,mint);
-    tft.fillRoundRect(34,h-85,w-68,68,24,sea);
-    tft.drawRoundRect(34,h-85,w-68,68,24,mint);
-    ultraText("Abbrechen",cx,h-51,w-100,mint,sea);
+    tft.fillRoundRect(34,mid-88,w-68,176,20,SparkUI::menu().surface);
+    ultraText("868,3 MHz",cx,mid-59,w-90,SparkUI::menu().text,SparkUI::menu().surface);
+    ultraText("LoRa   SF9   125 kHz",cx,mid-24,w-90,SparkUI::menu().secondary,SparkUI::menu().surface);
+    tft.drawFastHLine(58,mid,w-116,SparkUI::menu().edge);
+    ultraText(signal,cx,mid+23,w-90,SparkUI::menu().text,SparkUI::menu().surface);
+    ultraText(reason?reason:"Warte auf TW14",cx,mid+60,w-90,reason?orange:radioAccent(),SparkUI::menu().surface);
+    tft.fillRoundRect(34,h-121,w-68,8,4,SparkUI::menu().edge);
+    tft.fillRoundRect(34,h-121,(w-68)*seconds/30,8,4,radioAccent());
+    tft.fillRoundRect(34,h-85,w-68,68,24,SparkUI::menu().active);
+    tft.drawRoundRect(34,h-85,w-68,68,24,radioAccent());
+    ultraText("Abbrechen",cx,h-51,w-100,radioAccent(),SparkUI::menu().active);
 }
 static bool cancel(bool &toggle){
     inputLock();
@@ -34,10 +34,12 @@ static bool cancel(bool &toggle){
     return back;
 }
 struct Reception {
-    uint8_t data[bytes]={};
+    UltraMeter::PacketBuffer storage;
+    uint8_t *data=storage.data;
     int dbm=0;
     bool valid=false;
     const char *listen(Module &mod,SX1262 &radio){
+        if(!data)return "RAM fehlt";
         const auto cfg=profile();
         if(radio.begin(cfg)!=RADIOLIB_ERR_NONE) return "SX1262 fehlt";
         if(radio.startReceive()!=RADIOLIB_ERR_NONE) return "Empfangsfehler";
@@ -81,7 +83,7 @@ struct Reception {
                 else if(mod.SPIreadStream(RADIOLIB_SX126X_CMD_GET_RX_BUFFER_STATUS,info,2)!=RADIOLIB_ERR_NONE ||
                         radio.getLoRaRxHeaderInfo(&cr,&hasCRC)!=RADIOLIB_ERR_NONE) return "SPI Lesefehler";
                 else if(info[0]!=bytes) reason=hasCRC?"LoRa / kein TW14":"Ohne Funk-CRC";
-                else if(!hasCRC || cr!=3) reason=hasCRC?"LoRa / anderes Profil":"Ohne Funk-CRC"; // SX1262 header CR 3 = 4/7
+                else if(!hasCRC || cr!=1) reason=hasCRC?"LoRa / anderes Profil":"Ohne Funk-CRC"; // SX1262 header CR 1 = 4/5
                 else {
                     const int rc=radio.readData(data,bytes);
                     if(rc==RADIOLIB_ERR_CRC_MISMATCH) reason="Funk CRC falsch";

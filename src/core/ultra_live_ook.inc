@@ -19,7 +19,7 @@ struct Sampler {
     }
     static void loop(void *arg){
         Sampler &m=*static_cast<Sampler*>(arg);
-        const SPISettings fast(8000000,MSBFIRST,SPI_MODE0);
+        const SPISettings fast(ULTRA_RADIO_SPI_HZ,MSBFIRST,SPI_MODE0);
         uint8_t tx[3]={RADIOLIB_SX126X_CMD_GET_RSSI_INST,0,0},rx[3];
         const int64_t t0=esp_timer_get_time();
         uint32_t secStart=0,secCount=0,lastYield=0;

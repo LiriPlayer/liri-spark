@@ -25,7 +25,7 @@ static void _activeLoop();
 // ============================================
 // FILE-SCOPED STATE (no global collision)
 // ============================================
-static NetCutDevice s_devices[NETCUT_MAX_DEVICES];
+static NetCutDevice *s_devices = nullptr; // eigen B6: 4 KB, only once NetCut opens (PSRAM); s_deviceCount is 0 before
 static int s_deviceCount = 0;
 static uint8_t s_myMAC[6] = {0};
 static uint8_t s_gatewayMAC[6] = {0};
@@ -727,7 +727,7 @@ void netcutTrollTimingMenu() {
         options.push_back({"Cancel", [&done]() { done = true; }});
 
         String title = "Troll: OFF=" + String(offSec) + "s ON=" + String(onSec) + "s";
-        loopOptions(options, MENU_TYPE_SUBMENU, title.c_str());
+        if (loopOptions(options, MENU_TYPE_SUBMENU, title.c_str()) < 0) done = true; // Back leaves
         options.clear();
 
         if (check(EscPress)) done = true;
@@ -807,7 +807,7 @@ static void _deviceActionMenu(int idx) {
 
         options.push_back({"<< Back", [&stayInMenu]() { stayInMenu = false; }});
 
-        loopOptions(options, MENU_TYPE_SUBMENU, title.c_str());
+        if (loopOptions(options, MENU_TYPE_SUBMENU, title.c_str()) < 0) stayInMenu = false; // Back leaves
         options.clear();
 
         // If user pressed Esc/Back (not selecting an option), exit
@@ -819,6 +819,8 @@ static void _deviceActionMenu(int idx) {
 // MAIN MENU ENTRY POINT
 // ============================================
 void netcutMenu() {
+    if (!s_devices) s_devices = new (std::nothrow) NetCutDevice[NETCUT_MAX_DEVICES];
+    if (!s_devices) { displayError("Speicher knapp", true); return; }
     // Require WiFi STA connection
     if (!WiFi.isConnected()) {
         if (!wifiConnectMenu(WIFI_STA)) return;
@@ -871,8 +873,8 @@ DeviceListMenu:
     options.push_back({"Re-Scan", []() { netcutScanDevices(); }});
 
     addOptionToMainMenu();
-    loopOptions(options, MENU_TYPE_SUBMENU, "NetCut ARP");
+    const int sel = loopOptions(options, MENU_TYPE_SUBMENU, "NetCut ARP");
     options.clear();
 
-    if (!returnToMenu) goto DeviceListMenu;
+    if (!returnToMenu && sel >= 0) goto DeviceListMenu; // L3: Zurück/Esc (-1) leaves, a ran entry re-shows
 }

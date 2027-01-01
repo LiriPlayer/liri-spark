@@ -32,6 +32,12 @@
 #include "core/wifi/wifi_common.h"
 #include <WiFi.h>
 #include <globals.h>
+#if __has_include(<ultra_ui.h>)
+#include "modules/lora/ultra_mc_phone.h"
+extern TaskHandle_t loopTaskHandle; // Arduino core: menus and tools run in this task
+uint32_t ultraToolInstance();
+bool ultraRequestStop(uint32_t instance);
+#endif
 
 // Forward declarations to avoid pulling heavy/unguarded headers into radio_mem.h
 void stopBLEStack();
@@ -52,6 +58,9 @@ static inline bool radioIsBleInitialized() {
 // Minimum contiguous DMA block required BEFORE bringing Wi-Fi up (checked at the
 // scan/menu entry, i.e. before esp_wifi is touched at all).
 constexpr size_t RADIO_WIFI_MIN_DMA_BLOCK = 15 * 1024;
+// FB7 (1.1.2027): the block alone is not enough. Wi-Fi takes about 35 KB in many pieces (measured); with a
+// Bluetooth keyboard open there were 30 KB in all and a 19 KB block: esp_wifi_init failed, lost 13 KB or crashed.
+constexpr size_t RADIO_WIFI_MIN_DMA_FREE = 42 * 1024;
 
 // BLE memory thresholds (two-tier):
 // esp_bt_controller_init() + NimBLE on ESP32-S3 allocates ~28-40 KiB TOTAL across
@@ -67,7 +76,7 @@ constexpr size_t RADIO_WIFI_MIN_DMA_BLOCK = 15 * 1024;
 //                        controller actually needs after reclamation.
 constexpr size_t RADIO_BLE_TARGET_DMA_BLOCK = 36 * 1024;
 constexpr size_t RADIO_BLE_TARGET_DMA_FREE = 48 * 1024;
-constexpr size_t RADIO_BLE_MIN_DMA_BLOCK_PSRAM = 16 * 1024;
+constexpr size_t RADIO_BLE_MIN_DMA_BLOCK_PSRAM = 15 * 1024; // FB8: a free 16 KB region reports 16372 bytes
 constexpr size_t RADIO_BLE_MIN_DMA_FREE_PSRAM = 28 * 1024;
 constexpr size_t RADIO_BLE_MIN_DMA_BLOCK_NOPSRAM = 18 * 1024;
 constexpr size_t RADIO_BLE_MIN_DMA_FREE_NOPSRAM = 32 * 1024;
@@ -113,7 +122,7 @@ static inline String radioLowRamError(const char *prefix) {
 }
 
 static inline void radioReclaimWifiMemory(size_t targetBlock, size_t targetFree = 0) {
-    // Stop WebUI (AsyncWebServer + TFT screen logger buffers) if running
+    // Stop WebUI (synchroner WebServer + TFT screen logger buffers) if running
     if (isWebUIActive) {
         cleanlyStopWebUiForWiFiFeature();
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -149,22 +158,52 @@ static inline void radioCleanupFailedBleController() {
 #endif
 }
 
+static inline bool radioWifiFits() {
+#if __has_include(<ultra_ui.h>)
+    // FB8: a waiting Bluetooth keyboard leaves 52 KB, a connected one 27 KB. Both radios together went down to
+    // 3.4 KB and Wi-Fi did not connect, so on the watch Bluetooth always makes room first.
+    if (radioIsBleInitialized()) return false;
+#endif
+    return radioDmaAtLeast(RADIO_WIFI_MIN_DMA_BLOCK, RADIO_WIFI_MIN_DMA_FREE);
+}
+
+#if __has_include(<ultra_ui.h>)
+// Wi-Fi started from another task (USB command) while a Bluetooth tool runs: the tool still uses its keyboard
+// object, so let it leave by its own exit instead of deleting the stack under it. false = it did not leave in time.
+static inline bool radioStopBleTool() {
+    if (xTaskGetCurrentTaskHandle() == loopTaskHandle || !radioIsBleInitialized()) return true;
+    const uint32_t tool = ultraToolInstance();
+    if (!tool) return true;
+    Serial.println("[RAM] WiFi needs memory, closing the Bluetooth tool...");
+    if (!ultraRequestStop(tool)) return ultraToolInstance() != tool;
+    for (int i = 0; i < 90 && ultraToolInstance() == tool; ++i) vTaskDelay(pdMS_TO_TICKS(100));
+    return ultraToolInstance() != tool;
+}
+#endif
+
 static inline bool radioHasMemForWifi(bool allowSdUnmount = true) {
+#if __has_include(<ultra_ui.h>)
+    UltraPhone::yield(); // Wi-Fi needs the memory; the phone link comes back when Wi-Fi is off
+#endif
     // If Wi-Fi driver is already up, only verify minimal scan/buffer headroom
     if (WiFi.getMode() != WIFI_MODE_NULL && radioLargestDmaBlock() >= 10 * 1024) return true;
-    if (radioLargestDmaBlock() >= RADIO_WIFI_MIN_DMA_BLOCK) return true;
+    if (radioWifiFits()) return true;
 
     // Heap looks tight: hand the SDR bank back to the heap before Wi-Fi init
     sdrBankHeapInit();
     sdrBankReleaseForRadio();
-    if (radioLargestDmaBlock() >= RADIO_WIFI_MIN_DMA_BLOCK) return true;
+    if (radioWifiFits()) return true;
 
+#if __has_include(<ultra_ui.h>)
+    if (!radioStopBleTool()) return false;
+    if (radioWifiFits()) return true;
+#endif
     // Still tight: tear down BLE stack to reclaim internal DMA memory
     if (radioIsBleInitialized() || BLEConnected) {
         Serial.println("[RAM] Low contiguous DMA memory for WiFi, freeing BLE stack...");
         stopBLEStack();
         vTaskDelay(pdMS_TO_TICKS(150));
-        if (radioLargestDmaBlock() >= RADIO_WIFI_MIN_DMA_BLOCK) {
+        if (radioWifiFits()) {
             Serial.printf("[RAM] BLE freed, DMA block: %u bytes\n", (unsigned)radioLargestDmaBlock());
             return true;
         }
@@ -177,10 +216,13 @@ static inline bool radioHasMemForWifi(bool allowSdUnmount = true) {
         vTaskDelay(pdMS_TO_TICKS(50));
     }
 
-    return radioLargestDmaBlock() >= RADIO_WIFI_MIN_DMA_BLOCK;
+    return radioWifiFits();
 }
 
 static inline bool radioHasMemForBle(bool allowSdUnmount = true) {
+#if __has_include(<ultra_ui.h>)
+    UltraPhone::yield(); // the MeshCore phone link uses the same Bluetooth stack
+#endif
     // If NimBLE is already initialized, BLEDevice::init() is a no-op and the
     // controller already holds its DMA memory.
     if (radioIsBleInitialized()) return true;
@@ -247,6 +289,9 @@ static inline bool radioHasMemForBle(bool allowSdUnmount = true) {
 // Safely initializes NimBLE, checking the boolean return value and cleaning up
 // any half-initialized BT controller on failure so callers never crash.
 static inline bool radioSafeBleInit(const std::string &deviceName, bool allowSdUnmount = true) {
+#if __has_include(<ultra_ui.h>)
+    UltraPhone::yield(); // the MeshCore phone link uses the same Bluetooth stack
+#endif
     if (NimBLEDevice::isInitialized()) return true;
 
     if (NimBLEDevice::init(deviceName)) return true;

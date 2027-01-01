@@ -2,6 +2,7 @@
 #include <atomic>
 #include <stdint.h>
 #include <stdio.h>
+#include "ultra_mesh_limits.h"
 #ifdef ESP_PLATFORM
 #include <esp_timer.h>
 #endif
@@ -13,6 +14,9 @@ constexpr uint32_t bandwidthHz = 125000; // 868.2375-868.3625 MHz, inside 868.0-
 constexpr uint8_t crDenominator = 5;
 constexpr uint32_t limitUs = 12000000, marginUs = 10000, refillUsPerSec = 6000;
 static_assert(limitUs + 3600 * refillUsPerSec < 36000000, "rolling hour");
+// 433.05-434.79 MHz: 10 mW ERP, duty cycle max. 10 % (BAKOM RIR1008-05). Its own account, 9.7 % in any hour.
+constexpr uint32_t limit433Us = 60000000, refill433UsPerSec = 80000;
+static_assert(uint64_t(limit433Us) + 3600ull * refill433UsPerSec < 360000000ull, "rolling hour 433");
 
 // SF9, 125 kHz, LDRO off, explicit header, CRC, CR 4/5, preamble 8.
 constexpr uint32_t chatUs(size_t n) {
@@ -23,18 +27,19 @@ constexpr uint32_t chatUs(size_t n) {
 // NVS or SD. An arbitrary hour starts with at most 12 s and earns <=21.6 s.
 // Freeze accrual from reservation through completion, including failed attempts.
 struct Budget {
+    uint32_t cap = limitUs, refill = refillUsPerSec;
     int64_t stamp = 0;
     uint32_t credit = 0;
     bool fault = false;
     uint32_t wait(int64_t now, uint32_t airUs, bool spend) {
         if (now < stamp) fault = true;
-        if (fault || !airUs || airUs > limitUs - marginUs) return UINT32_MAX;
+        if (fault || !airUs || airUs > cap - marginUs) return UINT32_MAX;
         const uint32_t charge = airUs + marginUs;
         const int64_t elapsed = now - stamp;
-        const uint32_t earned = elapsed >= 2000000000LL ? limitUs :
-            uint32_t(elapsed * refillUsPerSec / 1000000);
-        const uint32_t available = credit + earned > limitUs ? limitUs : credit + earned;
-        if (charge > available) return (charge-available+refillUsPerSec-1)/refillUsPerSec;
+        const uint32_t earned = elapsed >= 2000000000LL ? cap :
+            uint32_t(elapsed * refill / 1000000 > cap ? cap : elapsed * refill / 1000000);
+        const uint32_t available = credit + earned > cap ? cap : credit + earned;
+        if (charge > available) return (charge-available+refill-1)/refill;
         if (spend) {
             credit = available - charge;
             stamp = now;
@@ -51,7 +56,8 @@ struct Budget {
 // are compiled separately. Only one foreground tool can own the radio.
 struct Shared {
     std::atomic_flag busy = ATOMIC_FLAG_INIT;
-    Budget budget;
+    Budget budget, budget433{limit433Us, refill433UsPerSec};
+    Budget &at(uint32_t hz) { return hz < 500000000 ? budget433 : budget; }
     char reason[40] = {};
 };
 inline Shared &shared() { static Shared state; return state; }

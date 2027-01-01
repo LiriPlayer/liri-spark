@@ -1,4 +1,5 @@
 // Included from ultra_stop.inc. Only active work opts in, never a configuration dialog.
+volatile int ultraViewing=0;   // N2, only the loop task changes it
 namespace Session {
 static SessionView view;
 static ActivityTimer countdown;
@@ -76,7 +77,10 @@ bool ultraBack(){
     const uint32_t id=owner;
     if(eligible) view.target=-1;
     portEXIT_CRITICAL(&mux);
-    if(!eligible) return old!=0;
+    if(!eligible){
+        if(old==1 && !ultraToolRunning() && ultraInApp()) ultraOverlayOpen(); // its result list waits behind the face
+        return old!=0;
+    }
     previousMillis=millis();
     const int next=old==LiveUI::modules ? 1 : old==LiveUI::restart ? LiveUI::more : LiveUI::modules;
     showMenu(id,old,next);

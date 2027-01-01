@@ -1,5 +1,8 @@
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
 #include "interpreter.h"
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_menu_state.h"
+#endif
 #include "core/display.h"
 #include "core/utils.h"
 
@@ -179,9 +182,19 @@ void run_bjs_script() {
             {"SD Card",  [&]() { fs = &SD; }      },
             {"LittleFS", [&]() { fs = &LittleFS; }},
         };
-        loopOptions(options);
+        if (loopOptions(options) < 0) return; // backed out of the storage choice
     }
+#if __has_include(<ultra_ui.h>)
+    { // E3c: start in /scripts (Back there leaves), «Andere Ordner» = root with the same filter
+        LoopSdCtx ctx;
+        ctx.floor = "/scripts";
+        ctx.missingHint = "/scripts fehlt - SD-Wurzel";
+        ctx.othersRow = true;
+        filename = loopSD(*fs, true, "BJS|JS|BIN", "/scripts", false, &ctx);
+    }
+#else
     filename = loopSD(*fs, true, "BJS|JS|BIN");
+#endif
     vTaskDelay(pdMS_TO_TICKS(200));
     if (filename == "") { return; }
     run_bjs_script_headless(*fs, filename);
@@ -212,6 +225,9 @@ bool run_bjs_script_headless(FS &fs, const String &filename) {
         scriptName = strdup(filename.c_str() + slash + 1);
         scriptDirpath = strndup(filename.c_str(), slash == 0 ? 1 : slash);
     }
+#if __has_include(<ultra_ui.h>)
+    ultraReturnTo = ultraModuleName;
+#endif
     returnToMenu = true;
     interpreter_state = 1;
     startInterpreterTask();

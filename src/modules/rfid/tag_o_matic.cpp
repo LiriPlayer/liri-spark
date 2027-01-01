@@ -231,6 +231,13 @@ void TagOMatic::display_banner() {
     tft.setTextSize(FP);
     padprintln("");
     tft.setTextColor(getColorVariation(bruceConfig.priColor), bruceConfig.bgColor);
+#if __has_include(<ultra_ui.h>)
+    if(current_state==READ_MODE || current_state==SCAN_MODE){
+        padprintln("Tag an die Uhr halten");
+        padprintln("Mitte: Modus");
+        padprintln("Oben rechts: Zurück");
+    }else
+#endif
     padprintln("Press [OK] to change mode.");
     tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
     padprintln("");

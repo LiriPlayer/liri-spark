@@ -1,4 +1,7 @@
 #include "settings.h"
+#if __has_include(<ultra_ui.h>)
+#include "ultra_menu_state.h"
+#endif
 #include "core/led_control.h"
 #include "core/wifi/wifi_common.h"
 #include "current_year.h"
@@ -63,7 +66,7 @@ void getBrightness() {
 **********************************************************************/
 #if __has_include(<ultra_ui.h>)
 #include "ultra_theme.h"
-static void ultraRotate(int r) {
+void ultraRotate(int r) { // also used by the video player; stores nothing
     inputLock();
     {
         GuitionCanvasGuard frame;
@@ -198,6 +201,10 @@ int gsetRotation(bool set) {
 **********************************************************************/
 void setBrightnessMenu() {
     returnToMenu = false;
+#if defined(HAS_TOUCH) && __has_include(<ultra_ui.h>)
+    extern volatile bool ultraFingerDown; // eigen A10 (#8): live finger for the drag
+    extern volatile int ultraFingerX, ultraFingerY;
+#endif
 
     // The slider sits in the middle of the screen, i.e. inside the touch zone
     // that touchHeatMap() maps to SelPress. Without this, grabbing the knob
@@ -219,6 +226,7 @@ void setBrightnessMenu() {
     extern void ultraText(const String &,int,int,int,uint16_t,uint16_t);
     const int boxX=34,contentWidth=tftWidth-68;
     const int trackX=boxX+26,trackW=contentWidth-52,trackY=tftHeight/2-8,sliderH=16;
+    ultraStepKeys=true;
     drawMainBorderWithTitle("Helligkeit");
 #else
     const int lineHeight = FM * LH;
@@ -294,16 +302,12 @@ void setBrightnessMenu() {
         }
 
 #if defined(HAS_TOUCH)
-        if (touchPoint.pressed) {
-            const int touchX = touchPoint.x;
-            const int touchY = touchPoint.y;
-            touchPoint.Clear();
-
 #if __has_include(<ultra_ui.h>)
-            const int touchPadding=26;
+        const int touchPadding = 26;
 #else
-            const int touchPadding = 10;
+        const int touchPadding = 10;
 #endif
+        auto applyTouch = [&](int touchX, int touchY) {
             if (touchX >= boxX && touchX <= boxX + contentWidth && touchY >= trackY - touchPadding &&
                 touchY <= trackY + sliderH + touchPadding) {
                 int clampedX = touchX;
@@ -318,7 +322,17 @@ void setBrightnessMenu() {
                     redraw = true;
                 }
             }
+        };
+        if (touchPoint.pressed) {
+            const int touchX = touchPoint.x, touchY = touchPoint.y;
+            touchPoint.Clear();
+            applyTouch(touchX, touchY);
         }
+#if __has_include(<ultra_ui.h>)
+        // eigen A10 (#8): a drag is turned into a swipe and never sets touchPoint, so the
+        // slider only saw the first tap. Follow the live finger while it is on the glass.
+        if (ultraFingerDown) applyTouch(ultraFingerX, ultraFingerY);
+#endif
 #endif
 
         if (check(NextPress)) {
@@ -342,6 +356,12 @@ void setBrightnessMenu() {
         vTaskDelay(pdMS_TO_TICKS(1));
     }
     touchZoneOutsideFooterEnabled = prevTouchZoneOutsideFooterEnabled;
+#if __has_include(<ultra_ui.h>)
+    ultraStepKeys=false;
+#endif
+    // eigen A10 (#8): a horizontal drag on the slider also queues a page-flip; drop it so it
+    // does not leak into the settings list we return to.
+    NextPagePress = PrevPagePress = false;
     tft.fillScreen(bruceConfig.bgColor);
 }
 
@@ -380,6 +400,8 @@ void setDimmerTimeMenu() {
         {"Disabled", [=]() { bruceConfig.setDimmer(0); },  bruceConfig.dimmerSet == 0 },
     };
 #if __has_include(<ultra_ui.h>)
+    for(int i=0;i<4;++i)options[i].label.replace("s"," s");
+    options[4].label="Aus";
     loopOptions(options, MENU_TYPE_SUBMENU, "Auszeit", idx);
 #else
     loopOptions(options, idx);
@@ -661,7 +683,7 @@ void setSoundVolume() {
         {"90%",  [=]() { bruceConfig.setSoundVolume(90); },  bruceConfig.soundVolume == 90 },
         {"100%", [=]() { bruceConfig.setSoundVolume(100); }, bruceConfig.soundVolume == 100},
     };
-    loopOptions(options, bruceConfig.soundVolume);
+    loopOptions(options, max(0, bruceConfig.soundVolume / 10 - 1)); // M5: index, not percent
 }
 
 #ifdef HAS_RGB_LED
@@ -821,7 +843,7 @@ void setEvilGatewayIp() {
          bruceConfig.evilPortalGatewayIp == "192.168.4.1"},
         {"Custom", [=]() {
              String ip = num_keyboard("", 15, "Gateway Addr");
-             bruceConfig.setEvilGatewayIp(ip);
+             if (ip != "\x1B" && !ip.isEmpty()) bruceConfig.setEvilGatewayIp(ip);
          }},
     };
     loopOptions(options, bruceConfig.evilPortalGatewayIp == "192.168.4.1" ? 1 : 0);
@@ -858,7 +880,7 @@ void setRFModuleMenu() {
                                presetIdx = (int)i;
                            }});
     }
-    loopOptions(options, idx);
+    if (loopOptions(options, idx) < 0) return; // M5: cancelled, keep the module
     if (result == CC1101_SPI_MODULE) {
         if (presetIdx >= 0) {
             const BruceConfigPins::SPIPinPreset &preset = bruceConfigPins.CC1101_presets[presetIdx];
@@ -954,7 +976,10 @@ void setRFIDModuleMenu() {
 #endif
 #endif
     };
-    loopOptions(options, bruceConfigPins.rfidModule);
+    int idx = 0; // M5: the list order differs from the enum
+    for (int i = 0; i < (int)options.size(); i++)
+        if (options[i].selected) idx = i;
+    loopOptions(options, idx);
 }
 
 /*********************************************************************
@@ -1107,6 +1132,21 @@ void setClock() {
 
     } else {
         int hr, mn, am = 0; // Initialize am to default value
+#if __has_include(<ultra_ui.h>)
+        const tm shown = ultraLocal(_rtc.getTimeStruct());
+        hr = shown.tm_hour;
+        for (;;) {
+            std::vector<Option> pick;
+            for (int i = 0; i < 24; i++) pick.push_back({(i < 10 ? "0" : "") + String(i), []() {}});
+            hr = loopOptions(pick, MENU_TYPE_SUBMENU, "Set Hour", hr);
+            if (hr < 0 || returnToMenu) return;
+            pick.clear();
+            for (int i = 0; i < 60; i++) pick.push_back({(i < 10 ? "0" : "") + String(i), []() {}});
+            mn = loopOptions(pick, MENU_TYPE_SUBMENU, "Set Minute", shown.tm_min);
+            if (returnToMenu) return;
+            if (mn >= 0) break; // Back in the minutes: hours again
+        }
+#else
         options = {};
         for (int i = 0; i < 12; i++) {
             String tmp = String(i < 10 ? "0" : "") + String(i);
@@ -1132,6 +1172,7 @@ void setClock() {
         };
 
         if (loopOptions(options) < 0) return;
+#endif
         if (bruceConfig.automaticTimeUpdateViaNTP) bruceConfig.setAutomaticTimeUpdateViaNTP(false);
 
 #if defined(HAS_RTC)
@@ -1315,9 +1356,7 @@ void setIrTxRepeats() {
     };
     addOptionToMainMenu();
 
-    loopOptions(options);
-
-    if (returnToMenu) return;
+    if (loopOptions(options) < 0 || returnToMenu) return;
 
     bruceConfigPins.setIrTxRepeats(chRpts);
 }
@@ -1483,7 +1522,10 @@ void setGpsBaudrateMenu() {
          bruceConfigPins.gpsBaudrate == 115200                                                               },
     };
 
-    loopOptions(options, bruceConfigPins.gpsBaudrate);
+    int idx = 0; // M5: index, not baud
+    for (int i = 0; i < (int)options.size(); i++)
+        if (options[i].selected) idx = i;
+    loopOptions(options, idx);
 }
 
 /*********************************************************************
@@ -1707,8 +1749,7 @@ RELOAD:
         {"Main Menu", [&]() { opt = 0; }},
     };
 
-    loopOptions(options);
-    if (opt == 0) return;
+    if (loopOptions(options) < 0 || opt == 0) return; // M5: Back leaves, nothing saved
     else if (opt == 7) {
         if (changed) {
             value = points;
@@ -1728,8 +1769,9 @@ RELOAD:
             String tmp = String(i);
             options.push_back({tmp.c_str(), [i, &sel]() { sel = (gpio_num_t)i; }});
         }
-        loopOptions(options, index);
+        const int chosen = loopOptions(options, index);
         options.clear();
+        if (chosen < 0) goto RELOAD; // M5: cancelled, keep the pin
         if (opt == 1) points.sck = sel;
         else if (opt == 2) points.miso = sel;
         else if (opt == 3) points.mosi = sel;
@@ -1758,8 +1800,7 @@ RELOAD:
         {"Main Menu", [&]() { opt = 0; }},
     };
 
-    loopOptions(options);
-    if (opt == 0) return;
+    if (loopOptions(options) < 0 || opt == 0) return; // M5: Back leaves, nothing saved
     else if (opt == 7) {
         if (changed) {
             value = points;
@@ -1775,8 +1816,9 @@ RELOAD:
             String tmp = String(i);
             options.push_back({tmp.c_str(), [i, &sel]() { sel = (gpio_num_t)i; }});
         }
-        loopOptions(options, index);
+        const int chosen = loopOptions(options, index);
         options.clear();
+        if (chosen < 0) goto RELOAD; // M5: cancelled, keep the pin
         if (opt == 1) points.rx = sel;
         else if (opt == 2) points.tx = sel;
         changed = true;
@@ -1810,8 +1852,7 @@ RELOAD:
         {"Main Menu", [&]() { opt = 0; }},
     };
 
-    loopOptions(options);
-    if (opt == 0) return;
+    if (loopOptions(options) < 0 || opt == 0) return; // M5: Back leaves, nothing saved
     else if (opt == 7) {
         if (changed) {
             value = points;
@@ -1827,8 +1868,9 @@ RELOAD:
             String tmp = String(i);
             options.push_back({tmp.c_str(), [i, &sel]() { sel = (gpio_num_t)i; }});
         }
-        loopOptions(options, index);
+        const int chosen = loopOptions(options, index);
         options.clear();
+        if (chosen < 0) goto RELOAD; // M5: cancelled, keep the pin
         if (opt == 1) points.sda = sel;
         else if (opt == 2) points.scl = sel;
         changed = true;
@@ -1855,8 +1897,7 @@ RELOAD:
         {"Main Menu", [&]() { opt = 0; }},
     };
 
-    loopOptions(options);
-    if (opt == 0) return;
+    if (loopOptions(options) < 0 || opt == 0) return; // M5: Back leaves, nothing saved
     else if (opt == 7) {
         if (changed) {
             value = points;
@@ -1874,8 +1915,9 @@ RELOAD:
             String tmp = String(i);
             options.push_back({tmp.c_str(), [i, &sel]() { sel = (gpio_num_t)i; }});
         }
-        loopOptions(options, index);
+        const int chosen = loopOptions(options, index);
         options.clear();
+        if (chosen < 0) goto RELOAD; // M5: cancelled, keep the pin
         if (opt == 1) points.bclk = sel;
         else if (opt == 2) points.ws = sel;
         else if (opt == 3) points.dout = sel;
@@ -1909,8 +1951,7 @@ RELOAD:
         };
     }
 
-    loopOptions(options);
-    if (opt == 0) return;
+    if (loopOptions(options) < 0 || opt == 0) return; // M5: Back leaves, nothing saved
     else if (opt == 7) {
         if (changed) {
             value = points;
@@ -1922,9 +1963,8 @@ RELOAD:
             {"I2S MSB",     [&]() { points.type = MIC_TYPE_I2S_MSB; }    },
             {"I2S Philips", [&]() { points.type = MIC_TYPE_I2S_PHILIPS; }},
         };
-        loopOptions(options, points.type);
+        if (loopOptions(options, points.type) >= 0) changed = true;
         options.clear();
-        changed = true;
         goto RELOAD;
     } else {
         options = {};
@@ -1937,8 +1977,9 @@ RELOAD:
             String tmp = String(i);
             options.push_back({tmp.c_str(), [i, &sel]() { sel = (gpio_num_t)i; }});
         }
-        loopOptions(options, index);
+        const int chosen = loopOptions(options, index);
         options.clear();
+        if (chosen < 0) goto RELOAD; // M5: cancelled, keep the pin
         if (opt == 2) points.clk = sel;
         else if (opt == 3) points.ws = sel;
         else if (opt == 4) points.data = sel;
@@ -1997,8 +2038,7 @@ void setTheme() {
     if (setupSdCard()) {
         options.insert(options.begin(), {"SD Card", [&]() { fs = &SD; }});
     }
-    loopOptions(options);
-    if (fs == nullptr) return;
+    if (loopOptions(options) < 0 || fs == nullptr) return; // M5: cancelled
 
     String filepath = loopSD(*fs, true, "JSON");
     if (bruceConfig.openThemeFile(fs, filepath, true)) {

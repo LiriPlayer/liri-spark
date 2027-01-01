@@ -10,6 +10,9 @@
 #ifdef ULTRA_ROUNDED_UI
 #include "ultra_watch.inc"
 #endif
+#ifdef ULTRA_ROUNDED_UI
+MenuItemInterface &ultraMediaMenu(); // ultra_media.inc (ultra_pics.cpp)
+#endif
 
 MainMenu::MainMenu() {
     _menuItems = {
@@ -30,6 +33,7 @@ MainMenu::MainMenu() {
         &loraMenu,
 #ifdef ULTRA_ROUNDED_UI
         &UltraSub::menu,
+        &ultraMediaMenu(), // 22.12.2026 Modul «Medien» (ultra_media.inc)
 #endif
 #endif
         &fileMenu,
